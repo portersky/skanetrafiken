@@ -3,14 +3,19 @@ use colored::Colorize;
 
 mod config;
 mod rest_api;
+mod skill;
 
 #[derive(Parser)]
 #[command(name = "skt")]
 #[command(about = "Track Skånetrafiken bus positions")]
 #[command(version)]
 struct Cli {
+    /// Print the agent skill file and exit
+    #[arg(long)]
+    skills: bool,
+
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
@@ -63,9 +68,22 @@ enum Command {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
 
+    if cli.skills {
+        skill::print_skill();
+        return Ok(());
+    }
+
+    let command = match cli.command {
+        Some(command) => command,
+        None => {
+            Cli::parse_from(["skt", "--help"]);
+            unreachable!()
+        }
+    };
+
     let cfg = config::Config::load()?;
 
-    match cli.command {
+    match command {
         Command::Watch { trip_id, interval } => {
             watch(&cfg.api_key, &trip_id, interval).await?;
         }

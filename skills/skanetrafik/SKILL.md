@@ -1,6 +1,6 @@
 ---
 name: skanetrafik
-version: 0.1.0
+version: 0.2.0
 description: >-
   Track Skånetrafiken bus positions via the skt CLI. Use for monitoring
   when a bus GPS becomes active, checking departures at stops, searching
