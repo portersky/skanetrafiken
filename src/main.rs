@@ -2,6 +2,7 @@ use clap::{Parser, Subcommand};
 use colored::Colorize;
 
 mod config;
+mod gtfs_rt;
 mod rest_api;
 mod skill;
 
@@ -29,6 +30,10 @@ enum Command {
         /// Poll interval in seconds (default: 10)
         #[arg(short, long, default_value = "10")]
         interval: u64,
+
+        /// Keep polling and show updates (default: exit on first match)
+        #[arg(short, long)]
+        follow: bool,
     },
 
     /// Show current departures at a stop
@@ -84,20 +89,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cfg = config::Config::load()?;
 
     match command {
-        Command::Watch { trip_id, interval } => {
-            watch(&cfg.api_key, &trip_id, interval).await?;
+        Command::Watch { trip_id, interval, follow } => {
+            watch(&cfg.api_key_gtfs, &trip_id, interval, follow).await?;
         }
         Command::Departures { stop_id } => {
-            rest_api::departures(&cfg.api_key, &stop_id).await?;
+            rest_api::departures(&cfg.api_key_rest, &stop_id).await?;
         }
         Command::Search { query } => {
-            rest_api::search_stops(&cfg.api_key, &query).await?;
+            rest_api::search_stops(&cfg.api_key_rest, &query).await?;
         }
         Command::Trip { trip_id, start_date } => {
-            rest_api::trip_details(&cfg.api_key, &trip_id, &start_date).await?;
+            rest_api::trip_details(&cfg.api_key_rest, &trip_id, &start_date).await?;
         }
         Command::Route { from, to } => {
-            rest_api::find_route(&cfg.api_key, &from, &to).await?;
+            rest_api::find_route(&cfg.api_key_rest, &from, &to).await?;
         }
     }
 
@@ -108,41 +113,51 @@ async fn watch(
     api_key: &str,
     trip_id: &str,
     interval: u64,
+    follow: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     println!(
         "Watching for trip {} ... (Ctrl+C to stop)",
         trip_id.cyan()
     );
 
-    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let trip_ids = vec![trip_id.to_string()];
+    let mut found = false;
 
     loop {
-        let trip = rest_api::get_trip(api_key, trip_id, &today).await?;
+        let positions = gtfs_rt::fetch_vehicle_positions(api_key, &trip_ids).await?;
 
-        match trip {
-            Some(t) => {
-                if t.is_realtime {
-                    println!("\n{} Trip {} is now live!", "🚌".bold(), trip_id.cyan());
-                    println!("  Route: {} {}", t.route_designation, t.route_direction);
-                    if let Some(delay) = t.departure_delay {
-                        println!("  Delay: {}s", delay);
-                    }
-                    if let Some(rt_time) = &t.realtime_departure {
-                        println!("  Realtime departure: {}", rt_time);
-                    }
-                    if let Some(sched_time) = &t.scheduled_departure {
-                        println!("  Scheduled departure: {}", sched_time);
-                    }
-                    return Ok(());
-                } else {
-                    let now = chrono::Local::now().format("%H:%M:%S");
-                    print!("\r[{}] trip found, GPS not active   \x1b[K", now.to_string().dimmed());
-                }
+        if let Some(pos) = positions.first() {
+            found = true;
+            let speed_kmh = pos.speed * 3.6;
+            let bearing = pos.bearing;
+            let vehicle_id = pos.vehicle_id.as_deref().unwrap_or("N/A");
+
+            if !follow {
+                println!();
             }
-            None => {
-                let now = chrono::Local::now().format("%H:%M:%S");
-                print!("\r[{}] polling...   \x1b[K", now.to_string().dimmed());
+            let now = chrono::Local::now().format("%H:%M:%S");
+            println!("[{}] {} Trip {}", now.to_string().dimmed(), "🚌".bold(), trip_id.cyan());
+            println!("  Position: {:.4}, {:.4}", pos.latitude, pos.longitude);
+            println!("  Speed: {:.1} km/h", speed_kmh);
+            println!("  Bearing: {:.0}°", bearing);
+            println!("  Vehicle: {}", vehicle_id);
+
+            if speed_kmh > 1.0 {
+                println!("  Status: {}", "MOVING".green().bold());
+            } else {
+                println!("  Status: {}", "STOPPED".yellow().bold());
             }
+
+            if !follow {
+                return Ok(());
+            }
+            println!();
+        } else if found {
+            let now = chrono::Local::now().format("%H:%M:%S");
+            println!("[{}] Trip not in feed", now.to_string().dimmed());
+        } else {
+            let now = chrono::Local::now().format("%H:%M:%S");
+            print!("\r[{}] polling...   \x1b[K", now.to_string().dimmed());
         }
 
         tokio::time::sleep(tokio::time::Duration::from_secs(interval)).await;
