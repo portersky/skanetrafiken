@@ -17,7 +17,7 @@ Skånetrafiken app open.
 ## Prerequisites
 
 - [Rust](https://rustup.rs/) (stable) for building
-- A free API key from [trafiklab.se](https://trafiklab.se)
+- Two free API keys from [trafiklab.se](https://trafiklab.se)
 
 ## Install
 
@@ -29,10 +29,11 @@ The binary is installed to `~/.cargo/bin/skt`.
 
 ## Usage
 
-Set the API key:
+Set the API keys:
 
 ```sh
-export SKANETRAFIK_API_KEY="your-key-here"
+export SKANETRAFIK_API_KEY_REST="your-rest-key-here"
+export SKANETRAFIK_API_KEY_GTFS="your-gtfs-key-here"
 ```
 
 Or source the `.env` file:
@@ -76,28 +77,39 @@ This shows matching departures with trip IDs. Use a trip ID with
 
 ## How It Works
 
-The Trafiklab REST API (`realtime-api.trafiklab.se/v1`) provides all
-functionality:
+`skt` uses two Trafiklab APIs:
 
-| Command      | Endpoint                         | Description                    |
-| ------------ | -------------------------------- | ------------------------------ |
-| `watch`      | `/trips/{tripId}/{startDate}`    | Poll trip status, check GPS    |
-| `departures` | `/departures/{stopId}`           | Live departure board           |
-| `search`     | `/stops/name/{query}`            | Find stops by name             |
-| `trip`       | `/trips/{tripId}/{startDate}`    | All stops with real-time times |
-| `route`      | `/stops/name/` + `/departures/`  | Find buses between two stops   |
+| Command      | API            | Endpoint                         |
+| ------------ | -------------- | -------------------------------- |
+| `watch`      | GTFS-RT        | Samtrafiken VehiclePositions feed |
+| `departures` | REST           | `/departures/{stopId}`           |
+| `search`     | REST           | `/stops/name/{query}`            |
+| `trip`       | REST           | `/trips/{tripId}/{startDate}`    |
+| `route`      | REST           | `/stops/name/` + `/departures/`  |
 
-The `watch` subcommand polls `/trips/{tripId}/{startDate}` every N
-seconds. When `is_realtime` becomes `true`, the bus GPS is live and
-`skt` prints route, delay, and departure times.
+The `watch` subcommand polls the GTFS-RT protobuf feed every N
+seconds. When the trip appears in the feed, `skt` prints the bus's
+GPS position, speed, bearing, and vehicle ID. Use `--follow` to
+keep monitoring until you Ctrl+C.
 
-## API Key
+The REST API commands (`departures`, `search`, `trip`, `route`) use
+the JSON endpoint at `realtime-api.trafiklab.se/v1`.
 
-Sign up at [trafiklab.se](https://trafiklab.se) and create an API key.
-Enable the **Trafiklab Realtime APIs** product (Timetables). Free on
-the bronze tier. Set the key via environment variable:
+## API Keys
 
-- `SKANETRAFIK_API_KEY` — for all REST API calls
+Sign up at [trafiklab.se](https://trafiklab.se) and create API keys.
+Both are free on the bronze tier.
+
+- `SKANETRAFIK_API_KEY_REST` — for REST API calls. Enable the
+  **Trafiklab Realtime APIs** product (Timetables).
+- `SKANETRAFIK_API_KEY_GTFS` — for GTFS-RT real-time feed. Enable
+  the **GTFS Sweden 3 Realtime** product. This gives access to the
+  Samtrafiken VehiclePositions feed for live GPS tracking.
+
+Each key is scoped to specific products. You need both products
+enabled for full functionality. You can use the same key for both
+if you enable both products on it, but `skt` expects two separate
+environment variables.
 
 ## License
 
