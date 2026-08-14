@@ -70,8 +70,34 @@ pub struct TripStopInfo {
     pub name: String,
 }
 
+/// Route summary from the trip details response.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TripRoute {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub designation: Option<String>,
+    #[serde(rename = "transport_mode", default)]
+    pub transport_mode: Option<String>,
+    #[serde(default)]
+    pub direction: Option<String>,
+}
+
+/// Trip metadata from the trip details response.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TripMeta {
+    #[serde(rename = "trip_id", default)]
+    pub trip_id: Option<String>,
+    #[serde(rename = "start_date", default)]
+    pub start_date: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TripResponse {
+    #[serde(default)]
+    pub route: Option<TripRoute>,
+    #[serde(default)]
+    pub trip: Option<TripMeta>,
     #[serde(default)]
     pub calls: Vec<TripCall>,
 }

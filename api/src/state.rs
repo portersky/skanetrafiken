@@ -14,6 +14,8 @@ pub struct AppState {
     /// Broadcast channel for live events (position batches, gps_active).
     pub events: broadcast::Sender<FeedEvent>,
     pub http: reqwest::Client,
+    /// SQLite pool for position history and stored trips.
+    pub db: sqlx::SqlitePool,
     /// TTL cache for Trafiklab REST proxy responses.
     pub rest_cache: Arc<TtlCache<Value>>,
     pub poll_interval: Duration,
@@ -26,12 +28,14 @@ impl AppState {
         poll_interval: Duration,
         api_key_gtfs: Option<String>,
         api_key_rest: Option<String>,
+        db: sqlx::SqlitePool,
     ) -> Self {
         let (events, _) = broadcast::channel(256);
         Self {
             cache: Arc::new(PositionCache::new()),
             events,
             http: reqwest::Client::new(),
+            db,
             rest_cache: Arc::new(TtlCache::new(Duration::from_secs(30))),
             poll_interval,
             api_key_gtfs,

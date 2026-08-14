@@ -28,6 +28,19 @@ impl AppError {
     pub fn upstream(err: impl std::fmt::Display) -> Self {
         Self::new(StatusCode::BAD_GATEWAY, format!("upstream error: {err}"))
     }
+
+    /// Invalid request parameters from the client.
+    pub fn bad_request(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, message)
+    }
+
+    /// Local database failure.
+    pub fn db(err: impl std::fmt::Display) -> Self {
+        Self::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("database error: {err}"),
+        )
+    }
 }
 
 impl From<reqwest::Error> for AppError {

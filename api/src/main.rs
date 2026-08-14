@@ -1,5 +1,6 @@
 mod cache;
 mod config;
+mod db;
 mod error;
 mod routes;
 mod state;
@@ -14,6 +15,7 @@ use tokio::net::TcpListener;
 use tower_http::cors::CorsLayer;
 
 use crate::config::AppConfig;
+use crate::db::{DbConfig, init_pool};
 use crate::state::AppState;
 
 #[tokio::main]
@@ -36,10 +38,20 @@ async fn main() {
         tracing::warn!("SKANETRAFIK_API_KEY_REST not set, REST proxy endpoints will return 503");
     }
 
+    let db_config = DbConfig::from_env();
+    let db = match init_pool(&db_config).await {
+        Ok(pool) => pool,
+        Err(err) => {
+            eprintln!("database error: {err}");
+            std::process::exit(1);
+        }
+    };
+
     let state = AppState::new(
         app_config.poll_interval,
         app_config.api_key_gtfs,
         app_config.api_key_rest,
+        db,
     );
     tokio::spawn(cache::run_poller(Arc::new(state.clone())));
 

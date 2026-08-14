@@ -21,6 +21,7 @@
 ```text
 skanetrafiken/
   Cargo.toml          [workspace] members = ["core", "api", "cli"]
+  migrations/       0001_init.sql, run at startup via sqlx migrate
   core/               skt-core: shared data + client crate (no axum)
     src/gtfs_rt.rs    feed parsing: whole feed to Vec<VehiclePosition>
     src/rest_api.rs   Trafiklab REST client (plain data structs, no colors)
@@ -32,7 +33,6 @@ skanetrafiken/
     src/cache.rs      PositionCache + background poller task
     src/watcher.rs    schedule-aware trip states, late detection, events
     src/db.rs         SQLite pool init (chatui pattern)
-    migrations/       0001_init.sql, run at startup via sqlx migrate
     src/routes/       /api/v1 router
       trips.rs        position lookup + SSE stream
       stops.rs        stop search, departures (proxied, TTL cached)
@@ -90,7 +90,7 @@ history. The poller batch-inserts every vehicle from each feed poll into a
 `positions` table in one transaction, so history costs nothing extra beyond
 the single upstream request per interval.
 
-Schema (`api/migrations/0001_init.sql`):
+Schema (`migrations/0001_init.sql`, run at startup via sqlx migrate):
 
 ```sql
 CREATE TABLE positions (
@@ -122,8 +122,9 @@ CREATE TABLE trips (
 Storage policy:
 
 - **All vehicles, every poll** go into `positions`; that is what replay
-  needs. Volume estimate: a few hundred vehicles per poll x 6 polls/min is
-  roughly 2-3 million rows/day, on the order of a few hundred MB/day.
+  needs. Measured volume: ~1000+ vehicles per poll (all transport modes in
+  Skåne) x 6 polls/min is roughly 9 million rows/day, on the order of a
+  few hundred MB to 1 GB per day.
   Data is kept indefinitely; there is no retention or pruning.
 - **Trip details are stored when fetched**, not auto-fetched for every new
   trip ID in the feed: requesting `/api/v1/trips/{id}` (or the CLI `trip`
@@ -295,9 +296,10 @@ Per command in proxy mode:
   updates. Direct mode sleeps until arm time, then polls the feed as
 today; `-n/--no-wait` skips the sleep.
 - `departures`, `search`, `trip`, `route`: call the matching v1 endpoints.
-- New `replay` command (proxy mode only, history lives on the server):
-  fetches stored positions for a trip and time window, prints them or
-  plays them back at a speed multiplier (`skt replay <trip> -s 60`).
+- Deferred: a `replay` command (proxy mode only) that fetches stored
+  positions for a trip and time window and plays them back at a speed
+  multiplier. The CLI feature set comes after the API server is more
+  mature; history endpoints are exercised with curl for now.
 - New control commands (proxy mode only): `skt keys` lists all keys with
   usage vs budget and the active flag; `skt add-key <gtfs|rest> <value>
   [--label name] [--budget n]`; `skt rm-key <id>`.
@@ -353,9 +355,12 @@ executable, overridable via `DATABASE_URL`, same pattern as chatui.
   departures, trip details) with TTL caching, and proxy mode for all CLI
   commands. Done: `skt` bumped to 0.4.0; `skt-api` and `skt-core` start at
   0.1.0.
-- **M2: Persistence and replay.** SQLite pool + migrations, positions
-  history writes per poll (kept indefinitely), trips upsert with first_dep
-  via the trip details endpoint, history endpoints, `skt replay` command.
+- **M2: Persistence and replay.** SQLite pool + migrations,
+  positions history writes per poll (kept indefinitely), trips upsert with
+  first_dep via the trip details endpoint, `/trips/{id}/history` and
+  `/history` endpoints. Done in `skt-api` 0.1.1 / `skt-core` 0.1.1; the
+  `skt replay` command is deferred (see CLI changes). Validated live: ~10k
+  rows across 10 polls, trip upsert with route and first_dep.
 - **M3: Watching and control.** Schedule-aware watcher with status endpoint
   and SSE state events, adaptive polling, api_keys + usage tables with
   multi-key failover, key management endpoints, CLI key commands.

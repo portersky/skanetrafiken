@@ -119,9 +119,19 @@ pub async fn run_poller(state: Arc<crate::state::AppState>) {
     loop {
         // First tick fires immediately, so the cache is warm on boot.
         ticker.tick().await;
-        match skt_core::gtfs_rt::fetch_vehicle_positions(&state.http, api_key).await {
-            Ok(positions) => state.cache.update(positions, &state.events),
-            Err(err) => tracing::warn!("feed fetch failed: {err}"),
+        // Map the error to a string up front: Box<dyn Error> is not Send,
+        // and it must not be held across the await below.
+        match skt_core::gtfs_rt::fetch_vehicle_positions(&state.http, api_key)
+            .await
+            .map_err(|err| err.to_string())
+        {
+            Ok(positions) => {
+                if let Err(err) = crate::db::persist_positions(&state.db, &positions).await {
+                    tracing::warn!("failed to store position history: {err}");
+                }
+                state.cache.update(positions, &state.events);
+            }
+            Err(msg) => tracing::warn!("feed fetch failed: {msg}"),
         }
     }
 }

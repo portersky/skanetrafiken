@@ -16,7 +16,9 @@ pub fn api_router() -> Router<AppState> {
 fn v1() -> Router<AppState> {
     Router::new()
         .route("/trips/{trip_id}/position", get(trips::position))
+        .route("/trips/{trip_id}/history", get(trips::trip_history))
         .route("/trips/{trip_id}", get(trips::details))
+        .route("/history", get(trips::all_history))
         .route("/stream", get(trips::stream))
         .route("/stops/search", get(stops::search))
         .route("/stops/{stop_id}/departures", get(stops::departures))
