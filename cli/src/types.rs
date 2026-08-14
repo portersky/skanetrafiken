@@ -16,7 +16,6 @@ pub struct FeedPosition {
     /// Speed in meters/second (raw feed value).
     pub speed: f32,
     /// Bearing in degrees (raw feed value).
-    pub bearing: f32,
     /// When the server received this position (unix seconds).
     pub received_at: u64,
 }

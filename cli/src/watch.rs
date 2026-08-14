@@ -206,7 +206,7 @@ fn draw(panels: &[Panel], base: &str, key_note: Option<&String>, first: bool) {
     out.push_str(&format!("{} {}\n\n", "skt watch".bold(), base.dimmed()));
 
     for panel in panels {
-        render_panel(&mut out, panel, now);
+        render_line(&mut out, panel, now);
     }
 
     let mut footer = format!("  {}", "Ctrl+C to stop".dimmed());
@@ -220,95 +220,60 @@ fn draw(panels: &[Panel], base: &str, key_note: Option<&String>, first: bool) {
     let _ = std::io::stdout().flush();
 }
 
-fn render_panel(out: &mut String, panel: &Panel, now_unix: i64) {
-    out.push_str(&format!("  {}\n", panel.trip_id.cyan()));
+/// One plain text line per trip: state, id, departure and position.
+fn render_line(out: &mut String, panel: &Panel, now_unix: i64) {
+    let word = match (&panel.status, &panel.pos) {
+        (Some(s), _) => s.state.as_str(),
+        (None, Some(_)) => "active", // GPS-only bus is in the feed
+        (None, None) => "waiting",
+    };
 
-    match (&panel.status.as_ref(), &panel.pos) {
-        (Some(status), _) => {
-            let state = paint_state(&status.state);
-            let message = status.message.clone().unwrap_or_default();
-            out.push_str(&format!("      {} {}\n", "state".dimmed(), state));
-            if !message.is_empty() {
-                out.push_str(&format!("            {}\n", message.dimmed()));
+    let mut line = paint_state(word).to_string();
+    if word.len() < 8 {
+        line.push_str(&" ".repeat(8 - word.len()));
+    }
+    line.push_str(&format!("{:<20}", panel.trip_id));
+
+    let departs = match (&panel.status.as_ref().and_then(|s| s.date.clone()), &panel.status.as_ref().and_then(|s| s.first_dep.clone())) {
+        (Some(date), Some(dep)) if dep.len() >= 16 => format!("{date} {}", &dep[11..16]),
+        _ => "-".to_string(),
+    };
+    line.push_str(&format!("  {:<17}", departs));
+
+    match &panel.pos {
+        Some(pos) => {
+            let kmh = f64::from(pos.speed) * 3.6;
+            let age = (now_unix - i64::try_from(pos.received_at).unwrap_or(now_unix)).max(0);
+            line.push_str(&format!("{:<30}", format!(
+                "{:.4}, {:.4}  {:>5.1} km/h",
+                pos.latitude, pos.longitude, kmh
+            )));
+            if let Some(vehicle) = &pos.vehicle_id {
+                line.push_str(&format!("{}  ", vehicle));
             }
-
-            let departs = match (&status.date, &status.first_dep) {
-                (Some(date), Some(dep)) if dep.len() >= 16 => {
-                    format!("{date} {}", &dep[11..16])
-                }
-                _ => "-".to_string(),
-            };
-            out.push_str(&format!("      {} {}\n", "departs".dimmed(), departs));
-
-            match render_position(panel.pos.as_ref(), now_unix) {
-                Some(line) => out.push_str(&format!(
-                    "      {} {}\n",
-                    "position".dimmed(),
-                    line
-                )),
-                None => {
-                    if !panel.gps_only || status.state != "active" {
-                        out.push_str(&format!(
-                            "      {} {}\n",
-                            "position".dimmed(),
-                            "not in feed yet".dimmed()
-                        ));
-                    }
-                }
-            }
-
+            line.push_str(&format!("{}s ago", age).dimmed().to_string());
         }
-        (None, Some(pos)) => {
-            // GPS-only watch: no schedule stored, but the bus is in the feed.
-            out.push_str(&format!(
-                "      {} {}\n",
-                "state".dimmed(),
-                paint_state("active")
-            ));
-            if let Some(line) = render_position(Some(pos), now_unix) {
-                out.push_str(&format!("      {} {}\n", "position".dimmed(), line));
+        None => {
+            if panel.gps_only || panel.status.is_none() {
+                line.push_str(
+                    &format!("run skt trip {} <date>", panel.trip_id)
+                        .yellow()
+                        .to_string(),
+                );
+            } else {
+                line.push_str(&"not in feed yet".dimmed().to_string());
             }
-            out.push_str(&format!(
-                "      {} {}\n",
-                "hint".dimmed(),
-                format!("skt trip {} <date>", panel.trip_id).yellow()
-            ));
-        }
-        (None, None) => {
-            out.push_str(&format!(
-                "      {} {}\n",
-                "state".dimmed(),
-                paint_state("waiting")
-            ));
-            out.push_str(&format!(
-                "      {} {}\n",
-                "hint".dimmed(),
-                format!("skt trip {} <date>", panel.trip_id).yellow()
-            ));
         }
     }
-}
 
-/// Position line with speed in km/h and how old the data is, or None.
-fn render_position(pos: Option<&FeedPosition>, now_unix: i64) -> Option<String> {
-    let p = pos?;
-    let kmh = f64::from(p.speed) * 3.6;
-    let age = (now_unix - i64::try_from(p.received_at).unwrap_or(now_unix)).max(0);
-    let vehicle = p
-        .vehicle_id
-        .clone()
-        .map(|v| format!("  {} {v}", "vehicle".dimmed()))
-        .unwrap_or_default();
+    if let Some(message) = panel.status.as_ref().and_then(|s| s.message.clone()) {
+        if !message.is_empty() {
+            line.push_str(&format!("   {}", message.dimmed()));
+        }
+    }
 
-    Some(format!(
-        "{:.4}, {:.4}   {:>5.1} km/h  {:>3.0}{}  {}",
-        p.latitude,
-        p.longitude,
-        kmh,
-        p.bearing,
-        vehicle,
-        format!("updated {age}s ago").dimmed()
-    ))
+    out.push_str(&line);
+    out.push('\n');
 }
 
 fn paint_state(state: &str) -> colored::ColoredString {
