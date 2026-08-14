@@ -1,6 +1,6 @@
 [package]
 name = "skt-api"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 
 # API server: shared GTFS-RT poller, in-memory position cache, SSE stream,
@@ -20,5 +20,6 @@ async-stream = "0.3"
 futures = "0.3"
 sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite"] }
 thiserror = "2"
+chrono = "0.4"
 
 skt-core = { path = "../core" }

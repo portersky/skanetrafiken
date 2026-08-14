@@ -24,6 +24,14 @@ impl AppError {
         )
     }
 
+    /// All keys of a provider are inside their rolling 30-day budget.
+    pub fn exhausted(provider: &str) -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("all {provider} api keys at 30-day budget, suspended until requests age out or a new key is added"),
+        )
+    }
+
     /// Upstream (Trafiklab / Samtrafiken) request failed.
     pub fn upstream(err: impl std::fmt::Display) -> Self {
         Self::new(StatusCode::BAD_GATEWAY, format!("upstream error: {err}"))
@@ -32,6 +40,11 @@ impl AppError {
     /// Invalid request parameters from the client.
     pub fn bad_request(message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, message)
+    }
+
+    /// Resource not found.
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::NOT_FOUND, message)
     }
 
     /// Local database failure.

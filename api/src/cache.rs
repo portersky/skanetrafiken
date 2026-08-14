@@ -32,6 +32,13 @@ pub enum FeedEvent {
     Positions(Vec<CachedPosition>),
     /// A trip that was not in the previous feed now is (GPS active).
     GpsActive { trip_id: String },
+    /// The provider switched to a different key (failover).
+    KeySwitch {
+        provider: String,
+        label: Option<String>,
+    },
+    /// Schedule-aware watch state transition for one trip.
+    WatchState(crate::watcher::WatchEntry),
 }
 
 /// In-memory position cache, keyed by trip id. Replaced wholesale on
@@ -102,36 +109,62 @@ impl PositionCache {
     }
 }
 
-/// Background poller task. Fetches the GTFS-RT feed on an interval,
-/// updates the position cache and broadcasts events to SSE clients.
+/// Background poller task. Fetches the GTFS-RT feed, updates the position
+/// cache and broadcasts events to SSE clients. Adaptive interval: fast
+/// while any trip is armed or late, slow otherwise (keeps 30-day budgets
+/// low during quiet hours).
 pub async fn run_poller(state: Arc<crate::state::AppState>) {
-    let Some(api_key) = &state.api_key_gtfs else {
-        tracing::warn!("SKANETRAFIK_API_KEY_GTFS not set, poller disabled");
-        return;
-    };
-
     tracing::info!(
-        interval_secs = state.poll_interval.as_secs(),
+        active_secs = state.poll_interval.as_secs(),
+        idle_secs = state.poll_interval_idle.as_secs(),
         "starting gtfs-rt poller"
     );
 
-    let mut ticker = tokio::time::interval(state.poll_interval);
     loop {
-        // First tick fires immediately, so the cache is warm on boot.
-        ticker.tick().await;
-        // Map the error to a string up front: Box<dyn Error> is not Send,
-        // and it must not be held across the await below.
-        match skt_core::gtfs_rt::fetch_vehicle_positions(&state.http, api_key)
+        match crate::keys::select_key(&state.db, "gtfs")
             .await
-            .map_err(|err| err.to_string())
+            .unwrap_or(crate::keys::KeyAvailability::None)
         {
-            Ok(positions) => {
-                if let Err(err) = crate::db::persist_positions(&state.db, &positions).await {
-                    tracing::warn!("failed to store position history: {err}");
+            crate::keys::KeyAvailability::Ready(key) => {
+                crate::keys::announce_switch(&state.last_key, &key, &state.events);
+
+                // Map the error to a string up front: Box<dyn Error> is not
+                // Send, and it must not be held across the await below.
+                match skt_core::gtfs_rt::fetch_vehicle_positions(&state.http, &key.key)
+                    .await
+                    .map_err(|err| err.to_string())
+                {
+                    Ok(positions) => {
+                        if let Err(err) = crate::db::persist_positions(&state.db, &positions).await {
+                            tracing::warn!("failed to store position history: {err}");
+                        }
+                        if let Err(err) = crate::keys::bump_usage(&state.db, key.id).await {
+                            tracing::warn!("failed to count feed request: {err}");
+                        }
+                        state.cache.update(positions, &state.events);
+                    }
+                    Err(msg) => tracing::warn!("feed fetch failed: {msg}"),
                 }
-                state.cache.update(positions, &state.events);
             }
-            Err(msg) => tracing::warn!("feed fetch failed: {msg}"),
+            crate::keys::KeyAvailability::None => {
+                // No gtfs key yet (seed or POST /api/v1/keys). Re-check every
+                // cycle so a key added at runtime starts the feed.
+                tracing::debug!("feed suspended: no gtfs api key");
+            }
+            crate::keys::KeyAvailability::Exhausted => {
+                // All keys inside their 30-day budget. Suspended until
+                // requests age out of the window or a new key is added.
+                tracing::debug!("feed suspended: all gtfs api keys at budget");
+            }
         }
+
+        // Fast cadence only while something is being watched; coarse idle
+        // history otherwise. First fetch happens immediately on boot.
+        let interval = if state.watcher.any_hot() {
+            state.poll_interval
+        } else {
+            state.poll_interval_idle
+        };
+        tokio::time::sleep(interval).await;
     }
 }

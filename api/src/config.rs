@@ -4,8 +4,10 @@ use std::time::Duration;
 /// Server configuration from environment variables.
 pub struct AppConfig {
     pub bind_addr: SocketAddr,
-    /// How often the GTFS-RT feed is polled (seconds).
+    /// How often the GTFS-RT feed is polled while trips are being watched.
     pub poll_interval: Duration,
+    /// Feed poll interval when no trip is armed or late (quiet hours).
+    pub poll_interval_idle: Duration,
     /// Bootstraps the GTFS-RT feed key. DB-backed keys come later.
     pub api_key_gtfs: Option<String>,
     /// Bootstraps the Trafiklab REST proxy key. DB-backed keys come later.
@@ -26,10 +28,14 @@ impl AppConfig {
         let port = env_var("PORT").and_then(|v| v.parse().ok()).unwrap_or(8080);
         let poll_interval_secs =
             env_var("POLL_INTERVAL").and_then(|v| v.parse().ok()).unwrap_or(10);
+        let poll_idle_secs = env_var("POLL_INTERVAL_IDLE")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(300);
 
         Ok(Self {
             bind_addr: (host, port).into(),
             poll_interval: Duration::from_secs(poll_interval_secs),
+            poll_interval_idle: Duration::from_secs(poll_idle_secs),
             api_key_gtfs: env_var("SKANETRAFIK_API_KEY_GTFS"),
             api_key_rest: env_var("SKANETRAFIK_API_KEY_REST"),
         })

@@ -49,9 +49,81 @@ pub async fn details(
     Ok(Json(value))
 }
 
+/// Schedule-aware watch state (waiting/armed/late/active) with the
+/// scheduled departure, activation time and delay. The trip must have been
+/// stored via the details endpoint first.
+pub async fn status(
+    State(state): State<AppState>,
+    Path(trip_id): Path<String>,
+) -> Result<impl IntoResponse, AppError> {
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT date, first_dep FROM trips WHERE trip_id = ? ORDER BY date",
+    )
+    .bind(&trip_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(AppError::db)?;
+
+    if rows.is_empty() {
+        return Err(AppError::not_found(
+            "no stored trip for this id; fetch the details endpoint first",
+        ));
+    }
+
+    // Prefer the closest future scheduled departure, else the latest past one.
+    let now = crate::db::now_unix();
+    let dep_of = |row: &(String, Option<String>)| -> Option<i64> {
+        row.1.as_deref().and_then(crate::watcher::parse_dep)
+    };
+    let chosen = rows
+        .iter()
+        .filter(|row| dep_of(row).map_or(false, |t| t >= now))
+        .min_by_key(|row| dep_of(row).unwrap_or(i64::MAX))
+        .or_else(|| rows.iter().max_by_key(|row| dep_of(row).unwrap_or(i64::MIN)))
+        .cloned()
+        .expect("rows non-empty");
+
+    let pos = state.cache.get(&trip_id).map(|p| p.received_at as i64);
+    let prev = state.watcher.get(&trip_id);
+    let entry = crate::watcher::evaluate(
+        &trip_id,
+        chosen.1.as_deref(),
+        prev.as_ref(),
+        pos,
+        now,
+    );
+
+    // Wall-clock "HH:MM" straight out of the stored ISO string.
+    let dep_hm = chosen.1.as_ref().and_then(|s| s.get(11..16)).map(String::from);
+    let message = match entry.state {
+        crate::watcher::WatchStateName::Waiting => match &dep_hm {
+            Some(hm) => format!("waiting until {hm}"),
+            None => "no schedule stored, watching for GPS activation".to_string(),
+        },
+        crate::watcher::WatchStateName::Armed => match &dep_hm {
+            Some(hm) => format!("armed, departs {hm}"),
+            None => "waiting".to_string(),
+        },
+        crate::watcher::WatchStateName::Late => match &dep_hm {
+            Some(hm) => format!("late, scheduled for {hm}"),
+            None => "not seen in feed".to_string(),
+        },
+        crate::watcher::WatchStateName::Active => match entry.delay_secs {
+            Some(d) if d >= 0 => format!("active, GPS was on {d}s after schedule"),
+            Some(d) => format!("active, GPS was on {}s before schedule", -d),
+            None => "active".to_string(),
+        },
+    };
+
+    let mut v = serde_json::to_value(&entry).map_err(|e| AppError::bad_request(e.to_string()))?;
+    v["date"] = serde_json::json!(chosen.0);
+    v["message"] = serde_json::json!(message);
+    Ok(Json(v))
+}
+
 /// Server-sent events for one or more trips. Query: ?trips=id1,id2.
-/// Emits a `position` batch after each poll and `gps_active` when a trip
-/// first appears in the feed.
+/// Emits a `position` batch after each poll, `gps_active` when a trip first
+/// appears in the feed, and `state` on schedule-aware state transitions.
 pub async fn stream(
     State(state): State<AppState>,
     Query(params): Query<StreamQuery>,
@@ -74,6 +146,15 @@ pub async fn stream(
                 }
                 // GpsActive for a trip not in our filter set: ignore.
                 Ok(FeedEvent::GpsActive { .. }) => {}
+                // Key failover announcements reach every subscriber.
+                Ok(FeedEvent::KeySwitch { ref provider, ref label }) => {
+                    yield Event::default().event("key_switch").data(serde_json::to_string(&serde_json::json!({ "provider": provider, "label": label }))?);
+                }
+                // Watch state transitions for trips in our filter set.
+                Ok(FeedEvent::WatchState(ref entry)) if allowed.contains(&entry.trip_id) => {
+                    yield Event::default().event("state").data(serde_json::to_string(entry)?);
+                }
+                Ok(FeedEvent::WatchState(_)) => {}
                 Ok(FeedEvent::Positions(all)) => {
                     let batch: Vec<_> = all.into_iter()
                         .filter(|p| allowed.contains(&p.trip_id))

@@ -300,9 +300,10 @@ today; `-n/--no-wait` skips the sleep.
   positions for a trip and time window and plays them back at a speed
   multiplier. The CLI feature set comes after the API server is more
   mature; history endpoints are exercised with curl for now.
-- New control commands (proxy mode only): `skt keys` lists all keys with
-  usage vs budget and the active flag; `skt add-key <gtfs|rest> <value>
-  [--label name] [--budget n]`; `skt rm-key <id>`.
+- Deferred control commands (proxy mode only, validated with curl for now):
+  `skt keys` lists all keys with usage vs budget and the active flag;
+  `skt add-key <gtfs|rest> <value> [--label name] [--budget n]`; `skt
+  rm-key <id>`.
 
 Implementation note: split each current command into fetch (returns plain
 data structs) and render (colored terminal output), so both modes share the
@@ -319,12 +320,12 @@ straight into them).
 | `HOST`                     | `127.0.0.1` | Bind address                  |
 | `PORT`                     | `8080`      | Bind port                     |
 | `HOST_ALL`                 | `false`     | Bind 0.0.0.0 (chatui pattern) |
-| `POLL_INTERVAL`            | `10`        | Feed poll seconds while a trip is armed/active |
-| `POLL_INTERVAL_IDLE`       | `300`       | Feed poll seconds when nothing is armed |
-| `RATE_LIMIT_GTFS_PER_MIN`  | `25`        | Max GTFS requests/min (Bronze cap)      |
-| `RATE_LIMIT_REST_PER_MIN`  | `25`        | Max REST requests/min (Bronze cap)      |
-| `WATCH_WINDOW`             | `30`        | Minutes before departure to arm watching |
-| `LATE_GRACE`               | `60`        | Seconds after scheduled dep before late alert |
+| `POLL_INTERVAL`            | `10`        | Feed poll seconds while trips are being watched (armed/late) |
+| `POLL_INTERVAL_IDLE`       | `300`       | Feed poll seconds when nothing is armed or late |
+| `RATE_LIMIT_GTFS_PER_MIN`  | planned     | Max GTFS requests/min (Bronze cap); not enforced yet |
+| `RATE_LIMIT_REST_PER_MIN`  | planned     | Max REST requests/min (Bronze cap); not enforced yet |
+| (WATCH_WINDOW)             | `30`        | Minutes before departure to arm watching; constant in watcher.rs |
+| (LATE_GRACE)               | `60`        | Seconds after scheduled dep before late alert; constant in watcher.rs |
 | `DATABASE_URL`             | next to exe | SQLite file (chatui pattern)  |
 
 ## Dependencies
@@ -363,7 +364,17 @@ executable, overridable via `DATABASE_URL`, same pattern as chatui.
   rows across 10 polls, trip upsert with route and first_dep.
 - **M3: Watching and control.** Schedule-aware watcher with status endpoint
   and SSE state events, adaptive polling, api_keys + usage tables with
-  multi-key failover, key management endpoints, CLI key commands.
+  multi-key failover, key management endpoints, CLI key commands. Done in
+  `skt-api` 0.1.2: waiting/armed/late/active machine over stored trips,
+  `/trips/{id}/status`, SSE `state` events, adaptive poll (hot while armed or
+  late), key pool with rolling-30-day usage and failover, GET/POST/DELETE
+  `/keys`. Validated live: late/armed/active states via `/status`, SSE state
+  event captured, failover exercised on a scratch DB (a key at its limit was
+  switched out for the overflow key). The `skt keys` CLI commands stay
+  deferred with replay; per-minute rate limiting is not implemented yet
+  (the current poll cadence stays well under 25/min).
+- Note: WATCH_WINDOW and LATE_GRACE are constants in `api/src/watcher.rs`
+  (30 min / 60 s), not env vars for now.
 - **M4: Web frontend.** `web/` Vite + React + TS scaffold mirroring
   chatui/web. Map page using Leaflet with OpenStreetMap tiles (no API key
   needed), live bus markers fed by the SSE stream, trip list sidebar, and a

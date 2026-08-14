@@ -6,6 +6,7 @@ use serde_json::Value;
 use tokio::sync::broadcast;
 
 use crate::cache::{FeedEvent, PositionCache};
+use crate::watcher::WatcherState;
 
 /// Shared application state for all handlers.
 #[derive(Clone)]
@@ -19,15 +20,18 @@ pub struct AppState {
     /// TTL cache for Trafiklab REST proxy responses.
     pub rest_cache: Arc<TtlCache<Value>>,
     pub poll_interval: Duration,
-    pub api_key_gtfs: Option<String>,
-    pub api_key_rest: Option<String>,
+    /// Feed poll interval when no trip is being watched (quiet hours).
+    pub poll_interval_idle: Duration,
+    /// Watch state for schedule-aware trips.
+    pub watcher: Arc<WatcherState>,
+    /// Last selected key id per provider (failover announcement).
+    pub last_key: crate::keys::LastKey,
 }
 
 impl AppState {
     pub fn new(
         poll_interval: Duration,
-        api_key_gtfs: Option<String>,
-        api_key_rest: Option<String>,
+        poll_interval_idle: Duration,
         db: sqlx::SqlitePool,
     ) -> Self {
         let (events, _) = broadcast::channel(256);
@@ -38,8 +42,9 @@ impl AppState {
             db,
             rest_cache: Arc::new(TtlCache::new(Duration::from_secs(30))),
             poll_interval,
-            api_key_gtfs,
-            api_key_rest,
+            poll_interval_idle,
+            watcher: Arc::new(WatcherState::new()),
+            last_key: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 }
