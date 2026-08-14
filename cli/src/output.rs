@@ -39,27 +39,14 @@ pub fn print_departures(stop_id: &str, items: &[Departure]) {
     }
 
     println!("\nDepartures from stop {stop_id}:\n");
-    println!(
-        "{:<8} {:<20} {:<15} {:<12} {:<8}",
-        "Line".bold(),
-        "Destination".bold(),
-        "Scheduled".bold(),
-        "Real-time".bold(),
-        "Delay".bold()
+
+    let rows = departure_rows(items.iter());
+    print_left_table(
+        &["Line", "Destination", "Scheduled", "Real-time", "Delay"],
+        &[8, 20, 15, 12, 8],
+        70,
+        &rows,
     );
-    println!("{}", "─".repeat(70));
-
-    for d in items {
-        let route = d.route.as_ref();
-        let line = route.map_or("-".to_string(), |r| r.line_name.clone());
-        let dest = route.map_or("-".to_string(), |r| r.destination_name.clone());
-        let rt = d.real_time_departure.clone().unwrap_or_else(|| "N/A".to_string());
-
-        println!(
-            "{:<8} {:<20} {:<15} {:<12} {:<8}",
-            line, dest, d.departure_time, rt, delay_str(d.delay)
-        );
-    }
 }
 
 /// All stops and schedule for a trip.
@@ -93,29 +80,19 @@ pub fn print_trip(trip_id: &str, start_date: &str, calls: &[TripCall]) {
 /// Departures filtered by destination (route finder).
 pub fn print_route(origin_name: &str, dest_query: &str, items: &[&Departure]) {
     println!("\nBuses from {} → {dest_query}:\n", origin_name.cyan());
-    println!(
-        "{:<8} {:<15} {:<12} {:<12} {:<8} {:<20}",
-        "Line".bold(),
-        "Destination".bold(),
-        "Scheduled".bold(),
-        "Real-time".bold(),
-        "Delay".bold(),
-        "Trip ID".bold()
-    );
-    println!("{}", "─".repeat(85));
 
-    for d in items {
-        let route = d.route.as_ref();
-        let line = route.map_or("-".to_string(), |r| r.line_name.clone());
-        let dest = route.map_or("-".to_string(), |r| r.destination_name.clone());
-        let rt = d.real_time_departure.clone().unwrap_or_else(|| "N/A".to_string());
-        let trip_id = d.trip.as_ref().map_or("N/A".to_string(), |t| t.id.clone());
-
-        println!(
-            "{:8} {:15} {:12} {:12} {} {:20}",
-            line, dest, d.departure_time, rt, delay_str(d.delay), trip_id
-        );
+    let items: Vec<&Departure> = items.iter().copied().collect();
+    let mut rows = departure_rows(items.iter().copied());
+    for (row, d) in rows.iter_mut().zip(&items) {
+        row.push(d.trip.as_ref().map_or("N/A".to_string(), |t| t.id.clone()));
     }
+
+    print_left_table(
+        &["Line", "Destination", "Scheduled", "Real-time", "Delay", "Trip ID"],
+        &[8, 15, 12, 12, 8, 20],
+        85,
+        &rows,
+    );
 }
 
 /// The server's API key pool: masked values, rolling 30-day usage vs
@@ -155,6 +132,73 @@ pub fn print_keys(keys: &[KeyInfo]) {
             k.id, k.provider, label, k.value, k.usage_30d, limit, left, active
         );
     }
+}
+
+/// One table row per departure (line through delay columns).
+fn departure_rows<'a>(items: impl Iterator<Item = &'a Departure>) -> Vec<Vec<String>> {
+    items
+        .map(|d| {
+            let route = d.route.as_ref();
+            vec![
+                route.map_or("-".to_string(), |r| r.line_name.clone()),
+                route.map_or("-".to_string(), |r| r.destination_name.clone()),
+                d.departure_time.clone(),
+                d.real_time_departure.clone().unwrap_or_else(|| "N/A".to_string()),
+                delay_str(d.delay),
+            ]
+        })
+        .collect()
+}
+
+/// Left-aligned table: a bold header, a dash line, then one row per cell.
+/// Each column keeps `min_widths[i]` unless some visible cell is wider, in
+/// which case the whole column (and only that column) grows; the dash line
+/// follows suit. Colored cells are measured by their visible text only.
+fn print_left_table(headers: &[&str], min_widths: &[usize], sep_len: usize, rows: &[Vec<String>]) {
+    let mut widths = min_widths.to_vec();
+    for row in rows {
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(display_width(cell));
+        }
+    }
+
+    let render = |cells: &[String]| -> String {
+        cells
+            .iter()
+            .enumerate()
+            .map(|(i, c)| format!("{}{}", c, " ".repeat(widths[i] - display_width(c))))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+
+    let header: Vec<String> = headers.iter().map(|h| h.bold().to_string()).collect();
+    println!("{}", render(&header));
+
+    let total = widths.iter().sum::<usize>() + widths.len() - 1;
+    println!("{}", "─".repeat(sep_len.max(total)));
+
+    for row in rows {
+        println!("{}", render(row));
+    }
+}
+
+/// Visible length of a string after removing ANSI escape sequences.
+fn display_width(s: &str) -> usize {
+    let mut width = 0;
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            // Skip the whole escape sequence up to its final byte.
+            for c2 in chars.by_ref() {
+                if ('\u{40}'..='\u{7e}').contains(&c2) {
+                    break;
+                }
+            }
+        } else {
+            width += 1;
+        }
+    }
+    width
 }
 
 /// Format a delay in seconds for display.
