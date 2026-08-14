@@ -86,7 +86,8 @@ is no direct Trafiklab communication left in the CLI. The server keeps:
 
 - One GTFS-RT poll per interval, shared by all clients (adaptive: fast
   while trips are being watched, slow otherwise).
-- Position history and trip details persisted in SQLite.
+- Position history, trip details, and every proxied Trafiklab response
+  persisted in SQLite for later retrieval (`GET /api/v1/history/rest`).
 - A pool of API keys with rolling 30-day usage budgets and automatic
   failover; manage it from the CLI or `POST /api/v1/keys`.
 
@@ -103,6 +104,7 @@ Point at a non-default server with `-u/--url` or `SKT_API_URL`. Endpoints
 | `GET /api/v1/stops/{stop_id}/departures` | Departure board (proxied, TTL cached) |
 | `GET /api/v1/trips/{trip_id}?date=YYYY-MM-DD` | Trip details (proxied, stored for watching) |
 | `GET /api/v1/history?start=&end=`      | Stored position history    |
+| `GET /api/v1/history/rest?path=&start=&end=` | Stored Trafiklab responses for a path prefix, newest first |
 | `GET/POST /api/v1/keys`, `DELETE /api/v1/keys/{id}` | API key pool management |
 
 ## How It Works
