@@ -372,15 +372,21 @@ executable, overridable via `DATABASE_URL`, same pattern as chatui.
   late), key pool with rolling-30-day usage and failover, GET/POST/DELETE
   `/keys`. Validated live: late/armed/active states via `/status`, SSE state
   event captured, failover exercised on a scratch DB (a key at its limit was
-  switched out for the overflow key). The `skt keys` CLI commands stay
-  deferred with replay; per-minute rate limiting is not implemented yet
+  switched out for the overflow key). Per-minute rate limiting is not
+  implemented yet
   (the current poll cadence stays well under 25/min).
 - Note: WATCH_WINDOW and LATE_GRACE are constants in `api/src/watcher.rs`
   (30 min / 60 s), not env vars for now.
 - **M4: CLI management and live watch.** Proxy-only CLI (direct Trafiklab
   mode removed), key management commands (`keys`, `add-key`, `rm-key`),
   and `watch` rewritten as a multi-trip, SSE-driven live board. Bumps
-  `skt` to 0.5.0; the server is unchanged unless a fix turns up.
+  `skt` to 0.5.0; the server is unchanged unless a fix turns up. Done in
+  `skt` 0.5.0: direct Trafiklab mode removed from the CLI (every command
+  hits the running server), URL via `-u` / `SKT_API_URL`, watch board shows
+  state, departure and live position per trip over SSE with a one-second
+  tick, key CRUD against `/api/v1/keys`. Validated live: waiting/late/active
+  panels, positions with speed and vehicle id, add/list/remove on a scratch
+  instance.
 - **M5: Web frontend.** `web/` Vite + React + TS scaffold mirroring
   chatui/web. Map page using Leaflet with OpenStreetMap tiles (no API key
   needed), live bus markers fed by the SSE stream, trip list sidebar, and a
