@@ -48,6 +48,11 @@ impl AppError {
         Self::new(StatusCode::NOT_FOUND, message)
     }
 
+    /// Request conflicts with the current state (e.g. watching a completed trip).
+    pub fn conflict(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, message)
+    }
+
     /// Local database failure.
     pub fn db(err: impl std::fmt::Display) -> Self {
         Self::new(

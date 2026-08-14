@@ -49,15 +49,76 @@ pub async fn details(
     Ok(Json(value))
 }
 
-/// Schedule-aware watch state (waiting/armed/late/active) with the
-/// scheduled departure, activation time and delay. The trip must have been
-/// stored via the details endpoint first.
+/// Register a trip for schedule-aware watching (opt-in). Creates a minimal
+/// row when details are not stored yet so GPS-only watches survive. The
+/// flag persists across server restarts; clearing it is `watch_remove`.
+pub async fn watch_add(
+    State(state): State<AppState>,
+    Path(trip_id): Path<String>,
+    Query(params): Query<TripWatchQuery>,
+) -> Result<impl IntoResponse, AppError> {
+    // A completed trip is terminal and cannot be re-armed.
+    let rows: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT last_dep, first_dep FROM trips WHERE trip_id = ? AND date = ?",
+    )
+    .bind(&trip_id)
+    .bind(&params.date)
+    .fetch_all(&state.db)
+    .await
+    .map_err(AppError::db)?;
+    if let Some((last_dep, _first_dep)) = rows.first().cloned() {
+        if crate::watcher::completed(last_dep.as_deref(), crate::db::now_unix()) {
+            return Err(AppError::conflict("trip already completed; it cannot be watched"));
+        }
+    }
+
+    sqlx::query(
+        "INSERT INTO trips (trip_id, date, stops_json, fetched_at, watched) \
+         VALUES (?, ?, '[]', ?, 1) \
+         ON CONFLICT (trip_id, date) DO UPDATE SET watched = 1",
+    )
+    .bind(&trip_id)
+    .bind(&params.date)
+    .bind(crate::db::now_unix())
+    .execute(&state.db)
+    .await
+    .map_err(AppError::db)?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Stop watching a trip. Idempotent: also clears the in-memory entry so
+/// the feed poll drops back to idle cadence when nothing else is hot.
+pub async fn watch_remove(
+    State(state): State<AppState>,
+    Path(trip_id): Path<String>,
+    Query(params): Query<TripWatchQuery>,
+) -> Result<impl IntoResponse, AppError> {
+    sqlx::query("UPDATE trips SET watched = 0 WHERE trip_id = ? AND date = ?")
+        .bind(&trip_id)
+        .bind(&params.date)
+        .execute(&state.db)
+        .await
+        .map_err(AppError::db)?;
+
+    state.watcher.remove(&trip_id);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// All trips currently armed, live from the watcher map (sorted by id).
+pub async fn watch_list(State(state): State<AppState>) -> Json<Vec<crate::watcher::WatchEntry>> {
+    Json(state.watcher.all())
+}
+
+/// Schedule-aware watch state (waiting/armed/late/active/completed) with
+/// the scheduled departure, activation time and delay. The trip must have
+/// been stored via the details endpoint first.
 pub async fn status(
     State(state): State<AppState>,
     Path(trip_id): Path<String>,
 ) -> Result<impl IntoResponse, AppError> {
-    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
-        "SELECT date, first_dep FROM trips WHERE trip_id = ? ORDER BY date",
+    let rows: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT date, first_dep, last_dep FROM trips WHERE trip_id = ? ORDER BY date",
     )
     .bind(&trip_id)
     .fetch_all(&state.db)
@@ -72,7 +133,7 @@ pub async fn status(
 
     // Prefer the closest future scheduled departure, else the latest past one.
     let now = crate::db::now_unix();
-    let dep_of = |row: &(String, Option<String>)| -> Option<i64> {
+    let dep_of = |row: &(String, Option<String>, Option<String>)| -> Option<i64> {
         row.1.as_deref().and_then(crate::watcher::parse_dep)
     };
     let chosen = rows
@@ -82,6 +143,21 @@ pub async fn status(
         .or_else(|| rows.iter().max_by_key(|row| dep_of(row).unwrap_or(i64::MIN)))
         .cloned()
         .expect("rows non-empty");
+
+    // Completed is terminal: do not re-derive waiting/late for a finished trip.
+    if crate::watcher::completed(chosen.2.as_deref(), now) {
+        let entry = crate::watcher::WatchEntry {
+            trip_id: trip_id.clone(),
+            first_dep: chosen.1,
+            state: crate::watcher::WatchStateName::Completed,
+            activated_at: None,
+            delay_secs: None,
+        };
+        let mut v = serde_json::to_value(&entry).map_err(|e| AppError::bad_request(e.to_string()))?;
+        v["date"] = serde_json::json!(chosen.0);
+        v["message"] = serde_json::json!("completed");
+        return Ok(Json(v));
+    }
 
     let pos = state.cache.get(&trip_id).map(|p| p.received_at as i64);
     let prev = state.watcher.get(&trip_id);
@@ -113,6 +189,8 @@ pub async fn status(
             Some(d) => format!("active, GPS was on {}s before schedule", -d),
             None => "active".to_string(),
         },
+        // evaluate() never yields completed; kept for exhaustiveness.
+        crate::watcher::WatchStateName::Completed => "completed".to_string(),
     };
 
     let mut v = serde_json::to_value(&entry).map_err(|e| AppError::bad_request(e.to_string()))?;
@@ -121,44 +199,56 @@ pub async fn status(
     Ok(Json(v))
 }
 
-/// Server-sent events for one or more trips. Query: ?trips=id1,id2.
+/// Server-sent events. With no filter, or with ?trips=all, every trip in
+/// the feed is served: one stream works as a live data hub for many
+/// clients at once.
+///
+/// Query: ?trips=id1,id2 (omit or 'all' for every trip).
 /// Emits a `position` batch after each poll, `gps_active` when a trip first
 /// appears in the feed, and `state` on schedule-aware state transitions.
 pub async fn stream(
     State(state): State<AppState>,
     Query(params): Query<StreamQuery>,
 ) -> Sse<impl Stream<Item = Result<Event, serde_json::Error>> + Send> {
-    let allowed: HashSet<String> = params
-        .trips
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .collect();
+    // No filter, or ?trips=all: serve every trip in the feed.
+    let watch_all = params.trips.trim().is_empty() || params.trips.trim() == "all";
+    let allowed: HashSet<String> = if watch_all {
+        HashSet::new()
+    } else {
+        params
+            .trips
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect()
+    };
 
     let mut rx = state.events.subscribe();
 
     let stream = async_stream::try_stream! {
         loop {
             match rx.recv().await {
-                Ok(FeedEvent::GpsActive { trip_id }) if allowed.contains(&trip_id) => {
+                Ok(FeedEvent::GpsActive { trip_id }) if watch_all || allowed.contains(&trip_id) => {
                     yield Event::default().event("gps_active").data(trip_id);
                 }
-                // GpsActive for a trip not in our filter set: ignore.
+                // GpsActive outside our filter set: ignore.
                 Ok(FeedEvent::GpsActive { .. }) => {}
                 // Key failover announcements reach every subscriber.
                 Ok(FeedEvent::KeySwitch { ref provider, ref label }) => {
                     yield Event::default().event("key_switch").data(serde_json::to_string(&serde_json::json!({ "provider": provider, "label": label }))?);
                 }
                 // Watch state transitions for trips in our filter set.
-                Ok(FeedEvent::WatchState(ref entry)) if allowed.contains(&entry.trip_id) => {
+                Ok(FeedEvent::WatchState(ref entry)) if watch_all || allowed.contains(&entry.trip_id) => {
                     yield Event::default().event("state").data(serde_json::to_string(entry)?);
                 }
                 Ok(FeedEvent::WatchState(_)) => {}
                 Ok(FeedEvent::Positions(all)) => {
-                    let batch: Vec<_> = all.into_iter()
-                        .filter(|p| allowed.contains(&p.trip_id))
-                        .collect();
+                    let batch: Vec<_> = if watch_all {
+                        all
+                    } else {
+                        all.into_iter().filter(|p| allowed.contains(&p.trip_id)).collect()
+                    };
                     if !batch.is_empty() {
                         yield Event::default().event("position").data(serde_json::to_string(&batch)?);
                     }
@@ -176,6 +266,12 @@ pub async fn stream(
 
 #[derive(Deserialize)]
 pub(crate) struct TripQuery {
+    date: String,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct TripWatchQuery {
+    /// Schedule date of the trip to arm, in YYYY-MM-DD.
     date: String,
 }
 

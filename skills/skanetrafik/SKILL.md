@@ -1,6 +1,6 @@
 ---
 name: skanetrafik
-version: 0.2.0
+version: 0.3.0
 description: >-
   Track Skånetrafiken bus positions via the skt CLI. Use for monitoring
   when a bus GPS becomes active, checking departures at stops, searching
@@ -32,9 +32,14 @@ Keys are managed via `skt keys`, `skt add-key <gtfs|rest> <value>` and
 ## Watch Bus GPS
 
 Live board: one panel per trip showing the watch state (waiting,
-armed, late, active), scheduled departure, delay vs schedule, and
+armed, late, active, done), scheduled departure, delay vs schedule, and
 position/speed once the bus appears in the feed. Updates over SSE as
 they happen; stop with Ctrl+C.
+
+Watching is opt-in: `skt watch` registers each trip with the server,
+which persists across restarts and stops querying it when nothing is
+armed or late. A trip completes itself (and can no longer be armed)
+once its last scheduled stop has passed.
 
 ```sh
 skt watch 121120000307556479
@@ -49,7 +54,16 @@ skt watch 121120000307556479 121120000307561122
 The trip ID is found from a departures query via `skt departures
 <stop-id>` or `skt route --from <origin> --to <destination>`. Fetching
 the details for a trip (`skt trip <id> <date>`) stores its schedule on
-the server, which is what arms the watch state.
+the server; the watch board uses it to arm and detect late buses.
+
+Stop watching one or more trips (the server stops tracking them):
+
+```sh
+skt unwatch 121120000307556479
+```
+
+A trip that has already finished today cannot be watched again; the
+server rejects it.
 
 ## Departures
 

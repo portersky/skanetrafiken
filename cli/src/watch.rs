@@ -47,6 +47,7 @@ pub async fn run(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut panels = Vec::with_capacity(trip_ids.len());
     for id in trip_ids {
+        register_watch(http, base, id).await?;
         panels.push(load_panel(http, base, id).await?);
     }
 
@@ -57,6 +58,30 @@ pub async fn run(
         interactive_loop(panels, resp, base).await
     } else {
         plain_loop(panels, resp, base).await
+    }
+}
+
+/// Register a trip for watching on the server (opt-in, persists across
+/// restarts). A 409 here means the trip already finished today.
+async fn register_watch(
+    http: &Client,
+    base: &str,
+    trip_id: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let url = format!(
+        "{base}/api/v1/trips/{trip_id}/watch?date={}",
+        chrono::Local::now().date_naive()
+    );
+    match http.put(&url).send().await {
+        Err(err) => Err(connect_err(base, &err)),
+        Ok(resp) => {
+            let status = resp.status();
+            if !status.is_success() {
+                let body = resp.text().await.unwrap_or_default();
+                return Err(format!("server HTTP {}: {}", status, body).into());
+            }
+            Ok(())
+        }
     }
 }
 
@@ -73,11 +98,16 @@ async fn load_panel(
         .unwrap_or_else(|| trip_id.to_string());
 
     let status = initial_status(http, base, trip_id).await?;
+    // No schedule stored (or none returned): GPS-only watch on the raw id.
+    let gps_only = status
+        .as_ref()
+        .and_then(|s| s.first_dep.clone())
+        .is_none();
 
     Ok(Panel {
         trip_id: trip_id.to_string(),
         label,
-        gps_only: status.is_none(),
+        gps_only,
         status,
         pos: None,
     })
@@ -443,6 +473,7 @@ fn state_cell(panel: &Panel, color: bool) -> String {
         "active" => (active_dot, "ACTIVE"),
         "late" => (active_dot, "LATE"),
         "armed" => (active_dot, "ARMED"),
+        "completed" => (waiting_dot, "DONE"),
         _ => (waiting_dot, "WAITING"),
     };
 
@@ -454,6 +485,7 @@ fn state_cell(panel: &Panel, color: bool) -> String {
         "active" => text.green().bold().to_string(),
         "late" => text.red().bold().to_string(),
         "armed" => text.yellow().bold().to_string(),
+        "completed" => text.dimmed().to_string(),
         _ => text.cyan().to_string(),
     }
 }

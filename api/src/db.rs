@@ -59,18 +59,22 @@ pub async fn init_pool(config: &DbConfig) -> Result<SqlitePool, DbInitError> {
         .await?;
 
     sqlx::query("SELECT 1").execute(&pool).await?;
+    run_migrations(&pool).await?;
 
+    tracing::info!("database ready, migrations applied");
+    Ok(pool)
+}
+
+/// Apply pending migrations to an existing pool.
+pub async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::migrate::MigrateError> {
     // Migrations live at the workspace root, shared by all crates.
     let migrations_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("migrations");
     sqlx::migrate::Migrator::new(migrations_dir)
         .await?
-        .run(&pool)
-        .await?;
-
-    tracing::info!("database ready, migrations applied");
-    Ok(pool)
+        .run(pool)
+        .await
 }
 
 /// Current time in unix seconds.
@@ -123,16 +127,24 @@ pub async fn store_trip(
     let route_name = resp.route.as_ref().and_then(|r| r.designation.clone());
     let direction = resp.route.as_ref().and_then(|r| r.direction.clone());
     let first_dep = resp.calls.first().and_then(|c| c.scheduled_departure.clone());
+    let last_dep = resp
+        .calls
+        .iter()
+        .rev()
+        .find_map(|c| c.scheduled_departure.clone());
     let stops_json = serde_json::to_string(&resp.calls).unwrap_or_else(|_| "[]".into());
 
+    // The watched flag is not touched on conflict, so re-fetching details
+    // for a trip that someone registered keeps it armed.
     sqlx::query(
-        "INSERT INTO trips (trip_id, date, route_name, direction, stops_json, first_dep, fetched_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?) \
+        "INSERT INTO trips (trip_id, date, route_name, direction, stops_json, first_dep, last_dep, fetched_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT (trip_id, date) DO UPDATE SET \
              route_name = excluded.route_name, \
              direction = excluded.direction, \
              stops_json = excluded.stops_json, \
              first_dep = excluded.first_dep, \
+             last_dep = excluded.last_dep, \
              fetched_at = excluded.fetched_at",
     )
     .bind(trip_id)
@@ -141,6 +153,7 @@ pub async fn store_trip(
     .bind(direction)
     .bind(stops_json)
     .bind(&first_dep)
+    .bind(&last_dep)
     .bind(now_unix())
     .execute(pool)
     .await?;

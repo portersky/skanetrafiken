@@ -3,7 +3,7 @@ mod stops;
 mod trips;
 
 use axum::extract::{Query, State};
-use axum::routing::{delete, get};
+use axum::routing::{delete, get, put};
 use axum::Json;
 use axum::Router;
 use serde::Deserialize;
@@ -23,6 +23,11 @@ fn v1() -> Router<AppState> {
         .route("/trips/{trip_id}/status", get(trips::status))
         .route("/trips/{trip_id}/history", get(trips::trip_history))
         .route("/trips/{trip_id}", get(trips::details))
+        .route("/watch", get(trips::watch_list))
+        .route(
+            "/trips/{trip_id}/watch",
+            put(trips::watch_add).delete(trips::watch_remove),
+        )
         .route("/history", get(trips::all_history))
         .route("/history/rest", get(rest_history))
         .route("/stream", get(trips::stream))

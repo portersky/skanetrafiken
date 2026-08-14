@@ -2,7 +2,7 @@
 //! runs a small state machine: waiting -> armed -> late, or active as soon
 //! it shows up in the feed. Transitions are emitted as SSE events.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -13,6 +13,9 @@ use serde::Serialize;
 pub const WATCH_WINDOW_SECS: i64 = 1_800; // 30 minutes
 /// A trip absent past first_dep + grace is reported late (once).
 pub const LATE_GRACE_SECS: i64 = 60;
+/// Past last_dep plus this many seconds a watch auto-completes and the
+/// trip can no longer be armed.
+pub const DONE_GRACE_SECS: i64 = 900; // 15 minutes
 /// An active entry missing from the feed this long falls back to schedule.
 const ACTIVE_STALE_SECS: i64 = 600;
 
@@ -27,6 +30,9 @@ pub enum WatchStateName {
     Late,
     /// First sight in the feed; activation time and delay recorded.
     Active,
+    /// Last scheduled stop plus grace has passed. Terminal state, emitted
+    /// once, then the trip is dropped from the watch set.
+    Completed,
 }
 
 /// Watch state of one trip (trip ids are unique per day).
@@ -58,6 +64,29 @@ impl WatcherState {
 
     pub fn get(&self, trip_id: &str) -> Option<WatchEntry> {
         self.entries.read().ok()?.get(trip_id).cloned()
+    }
+
+    /// Remove one entry (explicit unwatch or auto-completion).
+    pub fn remove(&self, trip_id: &str) -> Option<WatchEntry> {
+        let mut map = self.entries.write().ok()?;
+        map.remove(trip_id)
+    }
+
+    /// Drop every entry whose trip id is not in `keep`. Cycles through the
+    /// active watch list, so this both implements unwatching and stops old
+    /// (e.g. late) entries from pinning the feed poll to hot cadence.
+    pub fn retain_only(&self, keep: &HashSet<String>) {
+        if let Ok(mut map) = self.entries.write() {
+            map.retain(|id, _| keep.contains(id));
+        }
+    }
+
+    /// All current entries, sorted by trip id (for GET /watch).
+    pub fn all(&self) -> Vec<WatchEntry> {
+        let Ok(map) = self.entries.read() else { return Vec::new() };
+        let mut v: Vec<WatchEntry> = map.values().cloned().collect();
+        v.sort_by(|a, b| a.trip_id.cmp(&b.trip_id));
+        v
     }
 
     /// True while any trip is being actively watched (armed or late).
@@ -150,17 +179,27 @@ pub fn evaluate(
     entry
 }
 
-/// One watcher cycle: evaluate every stored trip for today and tomorrow,
-/// update the shared map, emit events on transitions out of waiting.
+/// True once the trip's last scheduled stop plus DONE_GRACE_SECS has
+/// passed. Completed is terminal: the trip can no longer be armed.
+pub fn completed(last_dep_iso: Option<&str>, now: i64) -> bool {
+    match last_dep_iso.and_then(parse_dep) {
+        Some(t) => now > t + DONE_GRACE_SECS,
+        None => false, // schedule unknown; cannot complete without it
+    }
+}
+
+/// One watcher cycle over the active watch list for today and tomorrow:
+/// auto-complete finished trips (emitted once), evaluate the rest, drop map
+/// entries that left the list, and clear stale flags from earlier days.
 pub async fn run_cycle(state: &crate::state::AppState) {
     let now = now_unix();
     let local = chrono::Local::now();
     let today = local.format("%F").to_string();
     let tomorrow = (local + chrono::TimeDelta::days(1)).format("%F").to_string();
 
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT trip_id, first_dep FROM trips \
-         WHERE date IN (?, ?) AND first_dep IS NOT NULL",
+    let rows: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT trip_id, date, first_dep, last_dep FROM trips \
+         WHERE date IN (?, ?) AND watched = 1 AND first_dep IS NOT NULL",
     )
     .bind(&today)
     .bind(&tomorrow)
@@ -168,13 +207,36 @@ pub async fn run_cycle(state: &crate::state::AppState) {
     .await
     .unwrap_or_default();
 
-    for (trip_id, first_dep_iso) in rows {
+    let mut keep = HashSet::new();
+    for (trip_id, row_date, first_dep_iso, last_dep_iso) in rows {
+        if completed(last_dep_iso.as_deref(), now) {
+            // Terminal: emit once and disarm. The flag lives in SQLite so a
+            // restart cannot re-arm it; PUT /watch refuses to set it again.
+            tracing::info!(trip_id = %trip_id, "trip watch auto-completed");
+            sqlx::query("UPDATE trips SET watched = 0 WHERE trip_id = ? AND date = ?")
+                .bind(&trip_id)
+                .bind(&row_date)
+                .execute(&state.db)
+                .await
+                .ok();
+            let done = WatchEntry {
+                trip_id: trip_id.clone(),
+                first_dep: first_dep_iso,
+                state: WatchStateName::Completed,
+                activated_at: None,
+                delay_secs: None,
+            };
+            state.events.send(crate::cache::FeedEvent::WatchState(done)).ok();
+            continue;
+        }
+
+        keep.insert(trip_id.clone());
         let pos = state.cache.get(&trip_id).map(|p| p.received_at as i64);
         let prev = state.watcher.get(&trip_id);
 
         let entry = evaluate(
             &trip_id,
-            Some(first_dep_iso.as_str()),
+            first_dep_iso.as_deref(),
             prev.as_ref(),
             pos,
             now,
@@ -190,6 +252,19 @@ pub async fn run_cycle(state: &crate::state::AppState) {
             }
         }
     }
+
+    // Entries no longer in the active list (unwatched, completed, or past
+    // their date) are dropped; without this a late trip would pin the feed
+    // poll to hot cadence until restart.
+    state.watcher.retain_only(&keep);
+
+    // Stale flags from earlier days are meaningless and get cleared. Cheap:
+    // one small update per cycle on a tiny table.
+    sqlx::query("UPDATE trips SET watched = 0 WHERE date < ? AND watched = 1")
+        .bind(&today)
+        .execute(&state.db)
+        .await
+        .ok();
 }
 
 /// Background watcher task. Cycles every 10 s while trips are hot, every
@@ -200,5 +275,132 @@ pub async fn run_watcher(state: Arc<crate::state::AppState>) {
         run_cycle(&state).await;
         let secs = if state.watcher.any_hot() { 10 } else { 60 };
         tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::AppState;
+
+    async fn test_state() -> AppState {
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(":memory:")
+            .await
+            .expect("db");
+        AppState::new(
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_secs(60),
+            db,
+        )
+    }
+
+    /// Insert one stored trip row. Returns nothing; trips are looked up in
+    /// the DB by the test itself.
+    async fn insert_trip(
+        state: &AppState,
+        trip_id: &str,
+        date: &str,
+        first_dep: Option<&str>,
+        last_dep: Option<&str>,
+        watched: i64,
+    ) {
+        sqlx::query(
+            "INSERT INTO trips (trip_id, date, stops_json, first_dep, last_dep, fetched_at, watched) \
+             VALUES (?, ?, '[]', ?, ?, 0, ?)",
+        )
+        .bind(trip_id)
+        .bind(date)
+        .bind(first_dep)
+        .bind(last_dep)
+        .bind(watched)
+        .execute(&state.db)
+        .await
+        .unwrap();
+    }
+
+    /// Local ISO 8601 for `offset` seconds from now (matches parse_dep).
+    fn dep_at(offset: i64) -> String {
+        let dt = chrono::Local::now() + chrono::TimeDelta::seconds(offset);
+        dt.format("%Y-%m-%dT%H:%M:%S").to_string()
+    }
+
+    /// Migrations (including 0005_watch) must be applied before use.
+    async fn migrated_state() -> AppState {
+        let state = test_state().await;
+        crate::db::run_migrations(&state.db)
+            .await
+            .expect("migrations");
+        state
+    }
+
+    #[tokio::test]
+    async fn cycle_watches_only_flagged_trips() {
+        let today = chrono::Local::now().format("%F").to_string();
+        let state = migrated_state().await;
+        // Not armed: no flag. Armed: within the watch window.
+        insert_trip(&state, "t-off", &today, Some(&dep_at(900)), None, 0).await;
+        insert_trip(&state, "t-on", &today, Some(&dep_at(900)), None, 1).await;
+
+        run_cycle(&state).await;
+
+        assert!(state.watcher.get("t-off").is_none());
+        let on = state.watcher.get("t-on").expect("flagged trip is armed");
+        assert_eq!(on.state, WatchStateName::Armed);
+    }
+
+    #[tokio::test]
+    async fn completed_trip_disarms_and_stays_off() {
+        let today = chrono::Local::now().format("%F").to_string();
+        let state = migrated_state().await;
+        // Last stop long past plus grace: terminal, never enters the map.
+        insert_trip(&state, "t-done", &today, Some(&dep_at(-7200)), Some(&dep_at(-3600)), 1).await;
+
+        run_cycle(&state).await;
+
+        assert!(state.watcher.get("t-done").is_none());
+        let (watched,): (i64,) = sqlx::query_as(
+            "SELECT watched FROM trips WHERE trip_id = 't-done' AND date = ?",
+        )
+        .bind(&today)
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+        assert_eq!(watched, 0);
+        // Nothing hot: the feed poll stays at idle cadence.
+        assert!(!state.watcher.any_hot());
+    }
+
+    #[tokio::test]
+    async fn unwatching_drops_stale_entries() {
+        let today = chrono::Local::now().format("%F").to_string();
+        let state = migrated_state().await;
+        // Past first_dep + grace: late, which pins the hot cadence.
+        insert_trip(&state, "t-late", &today, Some(&dep_at(-600)), None, 1).await;
+
+        run_cycle(&state).await;
+        assert_eq!(
+            state.watcher.get("t-late").expect("late entry").state,
+            WatchStateName::Late
+        );
+        assert!(state.watcher.any_hot());
+
+        sqlx::query("UPDATE trips SET watched = 0 WHERE trip_id = 't-late'")
+            .execute(&state.db)
+            .await
+            .unwrap();
+        run_cycle(&state).await;
+
+        assert!(state.watcher.get("t-late").is_none());
+        assert!(!state.watcher.any_hot());
+    }
+
+    #[test]
+    fn completed_requires_known_last_dep_in_the_past() {
+        let now = chrono::Utc::now().timestamp();
+        assert!(!completed(None, now));
+        assert!(completed(Some(&dep_at(-10_000)), now));
+        assert!(!completed(Some(&dep_at(3600)), now));
     }
 }

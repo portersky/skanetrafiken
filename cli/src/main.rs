@@ -45,10 +45,22 @@ enum Commands {
     /// Live board for one or more trips (state, departure, position)
     #[command(after_help = "EXAMPLE:\n  \
                            skt watch 121120000307556479\n\n\
-                           If no schedule is stored yet, today's trip details are loaded\n\
-                           automatically so the board can arm and detect late buses.")]
+                           Each trip is registered with the server; watching is
+                           opt-in and persists across restarts. Stop it later
+                           with `skt unwatch`. If no schedule is stored yet,
+                           today's trip details are loaded automatically so the
+                           board can arm and detect late buses.")]
     Watch {
         /// Trip IDs to watch (from `skt route` or departures); repeatable
+        #[arg(required = true)]
+        trip_ids: Vec<String>,
+    },
+
+    /// Stop watching trips; the server stops tracking them
+    #[command(after_help = "EXAMPLE:\n  \
+                           skt unwatch 121120000307556479")]
+    Unwatch {
+        /// Trip IDs to stop watching; repeatable
         #[arg(required = true)]
         trip_ids: Vec<String>,
     },
@@ -196,6 +208,7 @@ async fn main() {
 
     let result = match &command {
         Commands::Watch { trip_ids } => watch::run(&http, &base, trip_ids).await,
+        Commands::Unwatch { trip_ids } => unwatch(&http, &base, &trip_ids).await,
         Commands::Departures { stop_id } => departures(&http, &base, stop_id).await,
         Commands::Search { query } => search(&http, &base, query).await,
         Commands::Trip {
@@ -243,6 +256,24 @@ async fn main() {
 /// Local date in YYYY-MM-DD (used as the default trip start date).
 fn today() -> String {
     chrono::Local::now().date_naive().to_string()
+}
+
+/// Stop watching trips: the server stops tracking them and reverts the feed
+/// poll to idle cadence when nothing else is armed or late.
+async fn unwatch(
+    http: &Client,
+    base: &str,
+    trip_ids: &[String],
+) -> Result<(), Box<dyn std::error::Error>> {
+    for id in trip_ids {
+        let url = format!("{base}/api/v1/trips/{id}/watch?date={}", today());
+        let resp = send_with_hint(http.delete(&url), base).await?;
+        if !resp.status().is_success() {
+            return server_error(resp).await;
+        }
+        println!("unwatched {id}");
+    }
+    Ok(())
 }
 
 /// Show current departures at a stop.
