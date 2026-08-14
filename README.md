@@ -22,10 +22,15 @@ Skånetrafiken app open.
 ## Install
 
 ```sh
-cargo install --path .
+cargo install --path cli
 ```
 
-The binary is installed to `~/.cargo/bin/skt`.
+The binary is installed to `~/.cargo/bin/skt`. The optional API server
+binary (`skt-api`) builds with:
+
+```sh
+cargo build -p skt-api
+```
 
 ## Usage
 
@@ -74,6 +79,38 @@ skt route --from "Trafikplats Lund norra" --to "Malmö Södervärn"
 
 This shows matching departures with trip IDs. Use a trip ID with
 `watch` to monitor when the bus GPS becomes active.
+
+## API Server (optional)
+
+Since v0.4.0, `skt` can proxy through an optional `skt-api` server that
+caches the GTFS-RT feed in memory: one background task polls the
+Samtrafiken VehiclePositions feed and every client shares that single
+upstream request per poll interval.
+
+```sh
+cargo run -p skt-api
+```
+
+The server reads the same environment variables (a `.env` file is also
+loaded) and listens on `http://127.0.0.1:8080` by default. Point any `skt`
+command at it with the global `-u/--url` flag or the `SKT_API_URL`
+environment variable:
+
+```sh
+skt -u http://localhost:8080 watch --trip-id 121120000307556479
+```
+
+Without `--url`, `skt` talks directly to Trafiklab / Samtrafiken as before.
+Server endpoints (v1):
+
+| Endpoint                               | Purpose                    |
+| -------------------------------------- | -------------------------- |
+| `/version`                             | Server name and version    |
+| `/api/v1/trips/{trip_id}/position`     | Latest cached position     |
+| `/api/v1/stream?trips=a,b,c`           | SSE stream of positions + GPS-active events |
+| `/api/v1/stops/search?q=`              | Stop search (proxied, TTL cached) |
+| `/api/v1/stops/{stop_id}/departures`   | Departure board (proxied, TTL cached) |
+| `/api/v1/trips/{trip_id}?date=YYYY-MM-DD` | Trip details (proxied, TTL cached) |
 
 ## How It Works
 

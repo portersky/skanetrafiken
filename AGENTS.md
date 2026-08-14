@@ -27,18 +27,27 @@ Managed via `Cargo.toml`. Key crates:
 | `reqwest`        | HTTP client (JSON API)                     |
 | `serde` / `serde_json` | JSON parsing (Trafiklab REST API)   |
 | `chrono`         | Date / time handling                       |
-| `colored`        | Terminal colors                            |
+| `colored`        | Terminal colors (CLI only)                 |
 | `tokio`          | Async runtime                              |
+| `axum`           | HTTP server + SSE (`skt-api` binary only)  |
 
 ## Build
+
+The repo is a Cargo workspace with three crates: `core/` (shared GTFS-RT
+parsing and Trafiklab REST client), `api/` (`skt-api` server binary) and
+`cli/` (`skt` CLI binary).
 
 Run without installing:
 
 ```sh
-cargo run -- watch --trip-id 121120000307556479
+cargo run -p skt -- watch --trip-id 121120000307556479
 ```
 
-Build debug:
+```sh
+cargo run -p skt-api
+```
+
+Build debug (all crates):
 
 ```sh
 cargo build
@@ -50,12 +59,12 @@ Build release:
 cargo build --release
 ```
 
-Binary is at `./target/release/skt`.
+Binaries are at `./target/release/skt` and `./target/release/skt-api`.
 
-Install:
+Install the CLI:
 
 ```sh
-cargo install --path .
+cargo install --path cli
 ```
 
 ## Coding Conventions
@@ -97,10 +106,10 @@ cargo install --path .
 
 ```
 skt/
-  src/
-    main.rs          CLI entry point, argument dispatch
-    rest_api.rs      Trafiklab REST API (departures, arrivals, stops, trips)
-    config.rs        API key and runtime configuration
+  core/src/          Shared GTFS-RT parsing + Trafiklab REST client
+  api/src/           axum server: poller, cache, /api/v1 routes
+    routes/          trips.rs, stops.rs (control.rs later)
+  cli/src/           CLI entry point, output rendering, configuration
   skills/
     skanetrafik/     Bundled skill (SKILL.md)
 ```

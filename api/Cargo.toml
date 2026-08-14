@@ -1,0 +1,22 @@
+[package]
+name = "skt-api"
+version = "0.1.0"
+edition = "2024"
+
+# API server: shared GTFS-RT poller, in-memory position cache, SSE stream,
+# and a TTL-cached proxy for Trafiklab REST endpoints.
+
+[dependencies]
+axum = "0.8"
+tower-http = { version = "0.6", features = ["cors"] }
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", features = ["json"] }
+dotenvy = "0.15"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+async-stream = "0.3"
+futures = "0.3"
+
+skt-core = { path = "../core" }

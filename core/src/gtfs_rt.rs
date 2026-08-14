@@ -1,31 +1,36 @@
 use std::io::Read;
 
 use reqwest::Client;
+use serde::Deserialize;
 
 /// Vehicle position from GTFS-RT feed.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct VehiclePosition {
+    #[serde(default)]
     pub trip_id: Option<String>,
+    #[serde(default)]
     pub latitude: f64,
+    #[serde(default)]
     pub longitude: f64,
+    #[serde(default)]
     pub speed: f32,
+    #[serde(default)]
     pub bearing: f32,
+    #[serde(default)]
     pub vehicle_id: Option<String>,
+    #[serde(default)]
     pub timestamp: u32,
 }
 
-/// Parse GTFS-RT VehiclePositions feed and return matching vehicles.
+/// Fetch the GTFS-RT feed and return positions for all vehicles in it.
 pub async fn fetch_vehicle_positions(
+    client: &Client,
     api_key: &str,
-    trip_ids: &[String],
 ) -> Result<Vec<VehiclePosition>, Box<dyn std::error::Error>> {
     let url = format!(
         "https://opendata.samtrafiken.se/gtfs-rt-sweden/skane/VehiclePositionsSweden.pb?key={}",
         api_key
     );
-
-    let client = Client::builder()
-        .build()?;
 
     let resp = client
         .get(&url)
@@ -40,15 +45,11 @@ pub async fn fetch_vehicle_positions(
     }
 
     let bytes = resp.bytes().await?;
-    let positions = parse_feed(&bytes, trip_ids)?;
-    Ok(positions)
+    Ok(parse_feed(&bytes)?)
 }
 
-/// Parse the protobuf feed and extract positions for requested trip IDs.
-fn parse_feed(
-    data: &[u8],
-    trip_ids: &[String],
-) -> Result<Vec<VehiclePosition>, Box<dyn std::error::Error>> {
+/// Parse the protobuf feed and return all vehicle positions in it.
+fn parse_feed(data: &[u8]) -> Result<Vec<VehiclePosition>, Box<dyn std::error::Error>> {
     // Decompress gzip
     let mut decoder = flate2::read::GzDecoder::new(data);
     let mut decompressed = Vec::new();
@@ -66,7 +67,7 @@ fn parse_feed(
             // FeedEntity
             let (len, len_offset) = read_varint(&decompressed, new_offset)?;
             let entity_data = &decompressed[len_offset..len_offset + len as usize];
-            parse_feed_entity(entity_data, trip_ids, &mut positions)?;
+            parse_feed_entity(entity_data, &mut positions)?;
             offset = len_offset + len as usize;
         } else {
             offset = skip_field(&decompressed, new_offset, wire_type)?;
@@ -78,7 +79,6 @@ fn parse_feed(
 
 fn parse_feed_entity(
     data: &[u8],
-    trip_ids: &[String],
     positions: &mut Vec<VehiclePosition>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut offset = 0;
@@ -93,10 +93,7 @@ fn parse_feed_entity(
             let (len, len_offset) = read_varint(data, new_offset)?;
             let vp_data = &data[len_offset..len_offset + len as usize];
             let pos = parse_vehicle_position(vp_data)?;
-
-            if pos.trip_id.as_ref().map_or(false, |id| trip_ids.contains(id)) {
-                positions.push(pos);
-            }
+            positions.push(pos);
             offset = len_offset + len as usize;
         } else {
             offset = skip_field(data, new_offset, wire_type)?;

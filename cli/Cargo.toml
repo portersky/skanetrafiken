@@ -1,0 +1,17 @@
+[package]
+name = "skt"
+version = "0.4.0"
+edition = "2024"
+
+# CLI for Skånetrafiken bus tracking. Talks directly to Trafiklab /
+# Samtrafiken by default, or proxies through an skt-api server (-u/--url).
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+reqwest = { version = "0.12", features = ["json"] }
+serde = "1"
+chrono = { version = "0.4", features = ["serde"] }
+colored = "2"
+tokio = { version = "1", features = ["full"] }
+
+skt-core = { path = "../core" }
