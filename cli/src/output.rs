@@ -1,6 +1,8 @@
 use colored::Colorize;
 use skt_core::rest_api::{Departure, StopGroup, TripCall};
 
+use crate::types::KeyInfo;
+
 /// Stop search results.
 pub fn print_stop_search(query: &str, stops: &[StopGroup]) {
     if stops.is_empty() {
@@ -112,6 +114,45 @@ pub fn print_route(origin_name: &str, dest_query: &str, items: &[&Departure]) {
         println!(
             "{:8} {:15} {:12} {:12} {} {:20}",
             line, dest, d.departure_time, rt, delay_str(d.delay), trip_id
+        );
+    }
+}
+
+/// The server's API key pool: masked values, rolling 30-day usage vs
+/// budget, and which key is in use right now.
+pub fn print_keys(keys: &[KeyInfo]) {
+    if keys.is_empty() {
+        println!("No API keys configured. Add one with `skt add-key <gtfs|rest> <value>`.");
+        return;
+    }
+
+    println!("\nAPI keys (rolling 30-day usage):\n");
+    println!(
+        "{:<4} {:<9} {:<12} {:<12} {:>8} {:>8} {:>9}  {}",
+        "ID".bold(),
+        "Provider".bold(),
+        "Label".bold(),
+        "Key".bold(),
+        "Used".bold(),
+        "Limit".bold(),
+        "Left".bold(),
+        "Active".bold()
+    );
+    println!("{}", "─".repeat(76));
+
+    for k in keys {
+        let label = k.label.clone().unwrap_or_else(|| "-".into());
+        let limit = k.limit_30d.map_or("-".to_string(), |v| v.to_string());
+        let left = k.remaining_30d.map_or("-".to_string(), |v| v.to_string());
+        let active = if k.active {
+            "yes".green().bold()
+        } else {
+            "-".dimmed()
+        };
+
+        println!(
+            "{:<4} {:<9} {:<12} {:<12} {:>8} {:>8} {:>9}  {}",
+            k.id, k.provider, label, k.value, k.usage_30d, limit, left, active
         );
     }
 }

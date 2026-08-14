@@ -1,27 +1,14 @@
-/// Runtime configuration.
-#[derive(Debug, Clone)]
-pub struct Config {
-    pub api_key_gtfs: String,
-    pub api_key_rest: String,
-}
+/// Resolve the skt-api server base URL.
+///
+/// Precedence: explicit `-u/--url` flag, then the `SKT_API_URL` env var,
+/// then the server default. Trailing slashes are stripped.
+pub fn base_url(cli_url: Option<&str>) -> String {
+    let raw = cli_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .or_else(|| std::env::var("SKT_API_URL").ok().filter(|s| !s.trim().is_empty()))
+        .unwrap_or_else(|| "http://127.0.0.1:8080".into());
 
-impl Config {
-    /// Load configuration from environment.
-    ///
-    /// Reads `SKANETRAFIK_API_KEY_GTFS` (GTFS-RT protobuf) and
-    /// `SKANETRAFIK_API_KEY_REST` (Trafiklab REST JSON). Returns an
-    /// error if either is missing.
-    pub fn load() -> Result<Self, Box<dyn std::error::Error>> {
-        let gtfs = std::env::var("SKANETRAFIK_API_KEY_GTFS").unwrap_or_default();
-        let rest = std::env::var("SKANETRAFIK_API_KEY_REST").unwrap_or_default();
-
-        if gtfs.is_empty() || rest.is_empty() {
-            return Err("API keys not set. Set SKANETRAFIK_API_KEY_GTFS and SKANETRAFIK_API_KEY_REST.".into());
-        }
-
-        Ok(Config {
-            api_key_gtfs: gtfs,
-            api_key_rest: rest,
-        })
-    }
+    raw.trim_end_matches('/').to_string()
 }

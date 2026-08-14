@@ -1,15 +1,18 @@
 [package]
 name = "skt"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 
-# CLI for Skånetrafiken bus tracking. Talks directly to Trafiklab /
-# Samtrafiken by default, or proxies through an skt-api server (-u/--url).
+# CLI for Skånetrafiken bus tracking. All data flows through a running
+# skt-api server (default http://127.0.0.1:8080, override with -u/--url or
+# SKT_API_URL); there is no direct Trafiklab communication here.
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
-reqwest = { version = "0.12", features = ["json"] }
+reqwest = { version = "0.12", features = ["json", "stream"] }
+tokio-stream = "0.1"
 serde = "1"
+serde_json = "1"
 chrono = { version = "0.4", features = ["serde"] }
 colored = "2"
 tokio = { version = "1", features = ["full"] }
