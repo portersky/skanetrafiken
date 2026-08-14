@@ -2,13 +2,14 @@
 
 A CLI tool for tracking Skånetrafiken bus positions, written in Rust.
 
-Poll live trip data from the Trafiklab REST API and alert when a bus's
-GPS becomes active before its scheduled departure. No need to keep the
-Skånetrafiken app open.
+A local `skt-api` server polls the Trafiklab APIs once per interval and
+serves all clients from that single upstream connection; `skt` renders
+the results in your terminal. Alert when a bus's GPS becomes active
+before its scheduled departure without keeping the Skånetrafiken app open.
 
 ## Features
 
-- **Watch** : poll for a trip's GPS activation and alert on first sighting
+- **Watch** : live board with watch state (waiting/armed/late/active) and position updates
 - **Departures** : show live departure boards for any stop
 - **Search** : find stops by name with coordinates
 - **Trip details** : list all stops for a trip with real-time times
@@ -17,7 +18,8 @@ Skånetrafiken app open.
 ## Prerequisites
 
 - [Rust](https://rustup.rs/) (stable) for building
-- Two free API keys from [trafiklab.se](https://trafiklab.se)
+- A running `skt-api` server (built with the same repo, see below)
+- Two free API keys from [trafiklab.se](https://trafiklab.se), configured once on the server
 
 ## Install
 
@@ -25,8 +27,8 @@ Skånetrafiken app open.
 cargo install --path cli
 ```
 
-The binary is installed to `~/.cargo/bin/skt`. The optional API server
-binary (`skt-api`) builds with:
+The binary is installed to `~/.cargo/bin/skt`. The `skt-api` server that
+every command talks to builds with:
 
 ```sh
 cargo build -p skt-api
@@ -34,23 +36,20 @@ cargo build -p skt-api
 
 ## Usage
 
-Set the API keys:
+The server needs the API keys. Put them in `.env` or export them, then start it:
 
 ```sh
 export SKANETRAFIK_API_KEY_REST="your-rest-key-here"
 export SKANETRAFIK_API_KEY_GTFS="your-gtfs-key-here"
+cargo run -p skt-api
 ```
 
-Or source the `.env` file:
+The server reads `.env` automatically and listens on
+`http://127.0.0.1:8080`, which is where `skt` looks by default.
+Watch a bus trip (several trip IDs can be given at once):
 
 ```sh
-source .env
-```
-
-Watch for a bus trip's GPS to become active:
-
-```sh
-skt watch --trip-id 121120000307556479
+skt watch 121120000307556479
 ```
 
 Show departures at a stop:
@@ -80,62 +79,55 @@ skt route --from "Trafikplats Lund norra" --to "Malmö Södervärn"
 This shows matching departures with trip IDs. Use a trip ID with
 `watch` to monitor when the bus GPS becomes active.
 
-## API Server (optional)
+## API Server
 
-Since v0.4.0, `skt` can proxy through an optional `skt-api` server that
-caches the GTFS-RT feed in memory: one background task polls the
-Samtrafiken VehiclePositions feed and every client shares that single
-upstream request per poll interval.
+Since v0.5.0 every `skt` command goes through the `skt-api` server; there
+is no direct Trafiklab communication left in the CLI. The server keeps:
 
-```sh
-cargo run -p skt-api
-```
+- One GTFS-RT poll per interval, shared by all clients (adaptive: fast
+  while trips are being watched, slow otherwise).
+- Position history and trip details persisted in SQLite.
+- A pool of API keys with rolling 30-day usage budgets and automatic
+  failover; manage it from the CLI or `POST /api/v1/keys`.
 
-The server reads the same environment variables (a `.env` file is also
-loaded) and listens on `http://127.0.0.1:8080` by default. Point any `skt`
-command at it with the global `-u/--url` flag or the `SKT_API_URL`
-environment variable:
-
-```sh
-skt -u http://localhost:8080 watch --trip-id 121120000307556479
-```
-
-Without `--url`, `skt` talks directly to Trafiklab / Samtrafiken as before.
-Server endpoints (v1):
+Point at a non-default server with `-u/--url` or `SKT_API_URL`. Endpoints
+(v1):
 
 | Endpoint                               | Purpose                    |
 | -------------------------------------- | -------------------------- |
-| `/version`                             | Server name and version    |
-| `/api/v1/trips/{trip_id}/position`     | Latest cached position     |
-| `/api/v1/stream?trips=a,b,c`           | SSE stream of positions + GPS-active events |
-| `/api/v1/stops/search?q=`              | Stop search (proxied, TTL cached) |
-| `/api/v1/stops/{stop_id}/departures`   | Departure board (proxied, TTL cached) |
-| `/api/v1/trips/{trip_id}?date=YYYY-MM-DD` | Trip details (proxied, TTL cached) |
+| `GET /version`                         | Server name and version    |
+| `GET /api/v1/trips/{trip_id}/position` | Latest cached position     |
+| `GET /api/v1/trips/{trip_id}/status`   | Watch state, scheduled departure, delay |
+| `GET /api/v1/stream?trips=a,b,c`       | SSE: positions, watch state changes, key failover |
+| `GET /api/v1/stops/search?q=`          | Stop search (proxied, TTL cached) |
+| `GET /api/v1/stops/{stop_id}/departures` | Departure board (proxied, TTL cached) |
+| `GET /api/v1/trips/{trip_id}?date=YYYY-MM-DD` | Trip details (proxied, stored for watching) |
+| `GET /api/v1/history?start=&end=`      | Stored position history    |
+| `GET/POST /api/v1/keys`, `DELETE /api/v1/keys/{id}` | API key pool management |
 
 ## How It Works
 
-`skt` uses two Trafiklab APIs:
+The server fronts two Trafiklab APIs:
 
-| Command      | API            | Endpoint                         |
-| ------------ | -------------- | -------------------------------- |
-| `watch`      | GTFS-RT        | Samtrafiken VehiclePositions feed |
-| `departures` | REST           | `/departures/{stopId}`           |
-| `search`     | REST           | `/stops/name/{query}`            |
-| `trip`       | REST           | `/trips/{tripId}/{startDate}`    |
-| `route`      | REST           | `/stops/name/` + `/departures/`  |
+| Upstream API                                   | Feeds                    |
+| ---------------------------------------------- | ------------------------ |
+| GTFS-RT protobuf (Samtrafiken VehiclePositions) | Live GPS positions for `watch` |
+| REST JSON at `realtime-api.trafiklab.se/v1`    | Stop search, departures, trip details |
 
-The `watch` subcommand polls the GTFS-RT protobuf feed every N
-seconds. When the trip appears in the feed, `skt` prints the bus's
-GPS position, speed, bearing, and vehicle ID. Use `--follow` to
-keep monitoring until you Ctrl+C.
+Every upstream call is accounted against the 30-day usage window of the
+API key that made it; when a key runs out of budget the server fails over
+to the next key in the pool.
 
-The REST API commands (`departures`, `search`, `trip`, `route`) use
-the JSON endpoint at `realtime-api.trafiklab.se/v1`.
+`watch` opens an SSE stream and draws one live panel per trip: scheduled
+departure, watch state (waiting, armed, late, active), and position/speed
+as soon as the bus is in the feed. The other commands (`departures`,
+`search`, `trip`, `route`) render the server's v1 endpoints directly,
+and `keys` / `add-key` / `rm-key` manage the key pool.
 
 ## API Keys
 
-Sign up at [trafiklab.se](https://trafiklab.se) and create API keys.
-Both are free on the bronze tier.
+The server needs two API keys from [trafiklab.se](https://trafiklab.se).
+Both products are free on the bronze tier.
 
 - `SKANETRAFIK_API_KEY_REST` — for REST API calls. Enable the
   **Trafiklab Realtime APIs** product (Timetables).
@@ -143,10 +135,10 @@ Both are free on the bronze tier.
   the **GTFS Sweden 3 Realtime** product. This gives access to the
   Samtrafiken VehiclePositions feed for live GPS tracking.
 
-Each key is scoped to specific products. You need both products
-enabled for full functionality. You can use the same key for both
-if you enable both products on it, but `skt` expects two separate
-environment variables.
+The server seeds its key pool from these environment variables on first
+start; afterwards manage keys at runtime with `skt add-key`, `skt rm-key`
+and `skt keys`. You can use the same physical key for both products, but
+each product still needs an entry in the pool.
 
 ## License
 

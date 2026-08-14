@@ -4,43 +4,52 @@ version: 0.2.0
 description: >-
   Track Skånetrafiken bus positions via the skt CLI. Use for monitoring
   when a bus GPS becomes active, checking departures at stops, searching
-  stops by name, and viewing trip details. Powered by Trafiklab REST API.
+  stops by name, and viewing trip details. Backed by a local skt-api
+  server that fronts the Trafiklab APIs.
 ---
 
 # Skånetrafiken Bus Tracking (skt)
 
 Use `skt` to track Skånetrafiken bus positions from the terminal. If
 `skt` is not available on your `PATH`, tell the user to install it with
-`cargo install --path .` from the project directory.
+`cargo install --path cli` from the project directory.
 
 ## Prerequisites
 
-One API key from [trafiklab.se](https://trafiklab.se) is required.
-Enable **Trafiklab Realtime APIs** (Timetables). Set the environment
-variable before running commands:
+A running `skt-api` server is required: all data flows through it and
+the API keys are configured there, not in the CLI. Start it once (it
+loads `.env` automatically) before any command:
 
 ```sh
-export SKANETRAFIK_API_KEY="your-key-here"
+cargo run -p skt-api
 ```
+
+It listens on `http://127.0.0.1:8080`, which is where `skt` looks by
+default; point at another instance with `-u/--url` or `SKT_API_URL`.
+Keys are managed via `skt keys`, `skt add-key <gtfs|rest> <value>` and
+`skt rm-key <id>`.
 
 ## Watch Bus GPS
 
-Watch for a specific bus trip's GPS to become active. Polls the REST
-API trip endpoint every 10 seconds (default) and alerts when
-`is_realtime` becomes true.
+Live board: one panel per trip showing the watch state (waiting,
+armed, late, active), scheduled departure, delay vs schedule, and
+position/speed once the bus appears in the feed. Updates over SSE as
+they happen; stop with Ctrl+C.
 
 ```sh
-skt watch --trip-id 121120000307556479
+skt watch 121120000307556479
 ```
 
-Custom poll interval (seconds):
+Several trips at once:
 
 ```sh
-skt watch --trip-id 121120000307556479 --interval 5
+skt watch 121120000307556479 121120000307561122
 ```
 
 The trip ID is found from a departures query via `skt departures
-<stop-id>` or `skt route --from <origin> --to <destination>`.
+<stop-id>` or `skt route --from <origin> --to <destination>`. Fetching
+the details for a trip (`skt trip <id> <date>`) stores its schedule on
+the server, which is what arms the watch state.
 
 ## Departures
 

@@ -37,14 +37,15 @@ The repo is a Cargo workspace with three crates: `core/` (shared GTFS-RT
 parsing and Trafiklab REST client), `api/` (`skt-api` server binary) and
 `cli/` (`skt` CLI binary).
 
-Run without installing:
-
-```sh
-cargo run -p skt -- watch --trip-id 121120000307556479
-```
+The CLI requires a running server (default http://127.0.0.1:8080,
+override with `SKT_API_URL` or `-u`). Run without installing:
 
 ```sh
 cargo run -p skt-api
+```
+
+```sh
+cargo run -p skt -- watch 121120000307556479
 ```
 
 Build debug (all crates):
@@ -140,12 +141,16 @@ All endpoints require `?key={api_key}`. Key endpoints:
 All responses are JSON. The `tripId` from departures/arrivals can be
 used with the trip details endpoint to check `is_realtime` status.
 
-### API Key
+### API Keys
 
-Set via the `SKANETRAFIK_API_KEY` environment variable. Obtain a free
-key at [trafiklab.se](https://trafiklab.se) and enable the
-**Trafiklab Realtime APIs** product (Timetables). Free on the bronze
-tier.
+Configured on `skt-api`, not in the CLI. Two keys from
+[trafiklab.se](https://trafiklab.se) (free on bronze): REST key for the
+Trafiklab Realtime APIs product, GTFS key for GTFS Sweden 3 Realtime.
+The server seeds its SQLite key pool once from `SKANETRAFIK_API_KEY_GTFS`
+and `SKANETRAFIK_API_KEY_REST` env vars on first start; afterwards keys
+are managed at runtime via the `/api/v1/keys` control API or the `skt
+add-key` / `rm-key` commands. Every upstream request is accounted per key
+over a rolling 30-day window, with automatic failover between keys.
 
 ## Behavioral Guidelines
 

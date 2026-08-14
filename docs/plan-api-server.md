@@ -37,9 +37,9 @@ skanetrafiken/
       trips.rs        position lookup + SSE stream
       stops.rs        stop search, departures (proxied, TTL cached)
       control.rs      api keys + usage
-  cli/                skt: CLI, dual mode (direct or via api server)
+  cli/                skt: terminal UI over the api server (proxy-only)
     src/output.rs     colored terminal rendering (cli only)
-  web/                later phase: Vite + React map UI (see Milestone M4)
+  web/                last milestone: Vite + React map UI (see Milestone M5)
 ```
 
 Two binaries: `skt-api` (the server) and `skt` (the CLI). Both depend on
@@ -276,40 +276,37 @@ headroom.
   so multiple clients share one upstream call; this also protects the
   bronze tier rate limit.
 
-### CLI changes (dual mode)
+### CLI changes (proxy-only)
 
-Every command works in two modes:
+From `skt` 0.5.0 every command talks to a running `skt-api` server; the
+CLI no longer communicates with Trafiklab / Samtrafiken directly. The API
+key env vars are read by the server only (first-start seeding of the key
+pool); the CLI needs just `-u/--url` or `SKT_API_URL`
+(default `http://127.0.0.1:8080`).
 
-- **Direct** (default): talk to Trafiklab / Samtrafiken with the API keys
-  from env, exactly like today. No server needed; existing usage keeps
-  working unchanged.
-- **Proxy**: route through a running `skt-api` server for caching and the
-  SSE stream. Opt in explicitly via a global `--url <base>` flag or the
-  `SKT_API_URL` env var (default `http://127.0.0.1:8080`).
+- `watch` becomes a live board. It subscribes to
+  `/api/v1/stream?trips=...`, keeps one panel per trip and redraws on SSE
+  events plus a 1 s tick: watch state (waiting/armed/late/active), the
+  scheduled departure, position/speed of a moving bus, and delay vs
+  schedule. Accepts several trip IDs (`skt watch 1234... 5678...`). The
+  old `-i/--interval` flag goes away; the server drives cadence via SSE.
+- New management commands against `/api/v1/keys`: `skt keys` lists all
+  keys with usage vs budget and the active flag; `skt add-key <gtfs|rest>
+  <value> [--label name] [--budget n]`; `skt rm-key <id>`.
+- `departures`, `search`, `trip`, `route`: unchanged UX, now calling the
+  matching v1 endpoints unconditionally (what proxy mode already did).
+- Deferred: a `replay` command that fetches stored positions for a trip
+  and time window and plays them back at a speed multiplier; history
+  endpoints are exercised with curl in the meantime.
 
-Per command in proxy mode:
+Breaking note: dropping direct mode means `skt` requires a running server
+and ignores the API key env vars. Per this project's tag convention,
+breaking CLI changes on 0.x get a minor bump, so `skt` moves from 0.4.x
+to 0.5.0.
 
-- `watch` is schedule-aware in both modes: shows the scheduled departure,
-  arms at `first_dep - WATCH_WINDOW`, and reports late/active state.
-  M1 proxy mode polls `/api/v1/trips/{id}/position` on the same interval
-  as direct mode (SSE stays for the web frontend); `-f` follows position
-  updates. Direct mode sleeps until arm time, then polls the feed as
-today; `-n/--no-wait` skips the sleep.
-- `departures`, `search`, `trip`, `route`: call the matching v1 endpoints.
-- Deferred: a `replay` command (proxy mode only) that fetches stored
-  positions for a trip and time window and plays them back at a speed
-  multiplier. The CLI feature set comes after the API server is more
-  mature; history endpoints are exercised with curl for now.
-- Deferred control commands (proxy mode only, validated with curl for now):
-  `skt keys` lists all keys with usage vs budget and the active flag;
-  `skt add-key <gtfs|rest> <value> [--label name] [--budget n]`; `skt
-  rm-key <id>`.
-
-Implementation note: split each current command into fetch (returns plain
-data structs) and render (colored terminal output), so both modes share the
-rendering code. The shared data types live in `skt-core` (`rest_api`
-response structs are `Serialize + Deserialize`, so proxy responses parse
-straight into them).
+Implementation note: fetch/render split stays as built (plain data
+structs in `skt-core`, colored rendering in the CLI). The watch board is
+a terminal redraw over SSE events; no extra TUI dependency.
 
 ### Config (environment / .env)
 
@@ -326,7 +323,12 @@ straight into them).
 | `RATE_LIMIT_REST_PER_MIN`  | planned     | Max REST requests/min (Bronze cap); not enforced yet |
 | (WATCH_WINDOW)             | `30`        | Minutes before departure to arm watching; constant in watcher.rs |
 | (LATE_GRACE)               | `60`        | Seconds after scheduled dep before late alert; constant in watcher.rs |
+| `SKT_API_URL`              | 127.0.0.1:8080 | Base URL of skt-api for the CLI   |
 | `DATABASE_URL`             | next to exe | SQLite file (chatui pattern)  |
+
+`SKANETRAFIK_API_KEY_*` seeds the key pool when the server starts for
+the first time; all other variables are `skt-api` configuration. Only
+`SKT_API_URL` is read by the CLI.
 
 ## Dependencies
 
@@ -375,7 +377,11 @@ executable, overridable via `DATABASE_URL`, same pattern as chatui.
   (the current poll cadence stays well under 25/min).
 - Note: WATCH_WINDOW and LATE_GRACE are constants in `api/src/watcher.rs`
   (30 min / 60 s), not env vars for now.
-- **M4: Web frontend.** `web/` Vite + React + TS scaffold mirroring
+- **M4: CLI management and live watch.** Proxy-only CLI (direct Trafiklab
+  mode removed), key management commands (`keys`, `add-key`, `rm-key`),
+  and `watch` rewritten as a multi-trip, SSE-driven live board. Bumps
+  `skt` to 0.5.0; the server is unchanged unless a fix turns up.
+- **M5: Web frontend.** `web/` Vite + React + TS scaffold mirroring
   chatui/web. Map page using Leaflet with OpenStreetMap tiles (no API key
   needed), live bus markers fed by the SSE stream, trip list sidebar, and a
   replay mode that animates stored positions at a speed multiplier.

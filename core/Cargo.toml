@@ -3,8 +3,9 @@ name = "skt-core"
 version = "0.1.1"
 edition = "2024"
 
-# Shared data layer: GTFS-RT feed parsing and Trafiklab REST client.
-# Used by both the skt-api server and the skt CLI (direct mode).
+# Shared data layer: GTFS-RT feed parsing, Trafiklab REST types and
+# upstream client. The server calls upstream with it; the CLI only uses
+# the response types to parse v1 endpoint payloads.
 
 [dependencies]
 reqwest = { version = "0.12", features = ["json"] }
