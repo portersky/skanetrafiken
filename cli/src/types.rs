@@ -9,8 +9,6 @@ use serde::Deserialize;
 #[derive(Debug, Deserialize)]
 pub struct FeedPosition {
     pub trip_id: String,
-    #[serde(default)]
-    pub vehicle_id: Option<String>,
     pub latitude: f64,
     pub longitude: f64,
     /// Speed in meters/second (raw feed value).

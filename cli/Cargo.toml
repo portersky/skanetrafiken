@@ -1,6 +1,6 @@
 [package]
 name = "skt"
-version = "0.5.2"
+version = "0.5.3"
 edition = "2024"
 
 # CLI for Skånetrafiken bus tracking. All data flows through a running
@@ -15,6 +15,7 @@ serde = "1"
 serde_json = "1"
 chrono = { version = "0.4", features = ["serde"] }
 colored = "2"
+crossterm = "0.29"
 tokio = { version = "1", features = ["full"] }
 
 skt-core = { path = "../core" }

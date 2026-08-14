@@ -10,7 +10,22 @@ use reqwest::Client;
 use skt_core::rest_api as rest;
 
 #[derive(Parser)]
-#[command(name = "skt", version, about = "Skånetrafiken bus tracker")]
+#[command(
+    name = "skt",
+    version,
+    about = "Track Skånetrafiken buses and departures from the terminal",
+    long_about = "A thin client for a local skt-api server. Every command shows one\n\
+                  piece of the picture: search for stops, read a departure board, find\n\
+                  routes between places, or watch a bus until its GPS goes active.",
+    after_help = "EXAMPLES:\n  \
+                  skt search \"Centralstation\"\n  \
+                  skt departures 740020101\n  \
+                  skt route -f \"Lund\" -t \"Malmö C\"\n  \
+                  skt trip 121120000307556479\n  \
+                  skt watch 121120000307556479\n\n\
+                  Run `skt <command> --help` for details on any command.",
+    arg_required_else_help = true
+)]
 struct Cli {
     /// Base URL of the skt-api server. Falls back to the SKT_API_URL
     /// environment variable, default http://127.0.0.1:8080.
@@ -28,6 +43,10 @@ struct Cli {
 #[derive(Subcommand)]
 enum Commands {
     /// Live board for one or more trips (state, departure, position)
+    #[command(after_help = "EXAMPLE:\n  \
+                           skt watch 121120000307556479\n\n\
+                           If no schedule is stored yet, today's trip details are loaded\n\
+                           automatically so the board can arm and detect late buses.")]
     Watch {
         /// Trip IDs to watch (from `skt route` or departures); repeatable
         #[arg(required = true)]
@@ -35,28 +54,39 @@ enum Commands {
     },
 
     /// Show departures from a stop
+    #[command(after_help = "EXAMPLE:\n  \
+                           skt departures 740020101\n\n\
+                           Use `skt search` to find a stop ID.")]
     Departures {
         /// Stop ID (from `skt search`)
         stop_id: String,
     },
 
     /// Search for stops by name
+    #[command(after_help = "EXAMPLE:\n  \
+                           skt search \"Centralstation\"")]
     Search {
         /// Name or part of a name to search for
         query: String,
     },
 
-    /// Show all stops and schedule for a trip. Also stores the schedule on
-    /// the server so `watch` can arm/late-detect this trip.
+    /// Show all stops and schedule for a trip
+    #[command(after_help = "EXAMPLE:\n  \
+                           skt trip 121120000307556479\n\n\
+                           Fetches today's schedule unless a date is given. Storing the\n\
+                           schedule lets `watch` detect late buses.")]
     Trip {
         /// Trip ID (from `skt route` or departures)
         trip_id: String,
 
-        /// Start date in YYYY-MM-DD format
-        start_date: String,
+        /// Start date in YYYY-MM-DD (defaults to today)
+        start_date: Option<String>,
     },
 
     /// Find buses from one stop to another
+    #[command(after_help = "EXAMPLE:\n  \
+                           skt route -f \"Lund\" -t \"Malmö C\"\n\n\
+                           Use a returned trip ID with `skt watch` to monitor that bus.")]
     Route {
         /// Origin stop name or ID
         #[arg(short = 'f', long)]
@@ -71,6 +101,9 @@ enum Commands {
     Keys,
 
     /// Add an API key to the server's pool
+    #[command(after_help = "EXAMPLE:\n  \
+                           skt add-key rest abc123 --label home\n  \
+                           skt add-key gtfs abc123 --budget 100000")]
     AddKey {
         /// Which product this key covers
         provider: Provider,
@@ -88,6 +121,8 @@ enum Commands {
     },
 
     /// Remove an API key from the server's pool by id (see `skt keys`)
+    #[command(after_help = "EXAMPLE:\n  \
+                           skt rm-key 1")]
     RmKey {
         /// Key ID as listed by `skt keys`
         id: i64,
@@ -135,12 +170,21 @@ async fn main() {
         Commands::Watch { trip_ids } => watch::run(&http, &base, trip_ids).await,
         Commands::Departures { stop_id } => departures(&http, &base, stop_id).await,
         Commands::Search { query } => search(&http, &base, query).await,
-        Commands::Trip { trip_id, start_date } => {
-            trip_details(&http, &base, trip_id, start_date).await
+        Commands::Trip {
+            trip_id,
+            start_date,
+        } => {
+            let date = start_date.clone().unwrap_or_else(today);
+            trip_details(&http, &base, trip_id, &date).await
         }
         Commands::Route { from, to } => find_route(&http, &base, from, to).await,
         Commands::Keys => list_keys(&http, &base).await,
-        Commands::AddKey { provider, key_value, label, budget } => {
+        Commands::AddKey {
+            provider,
+            key_value,
+            label,
+            budget,
+        } => {
             add_key(
                 &http,
                 &base,
@@ -160,6 +204,11 @@ async fn main() {
     }
 }
 
+/// Local date in YYYY-MM-DD (used as the default trip start date).
+fn today() -> String {
+    chrono::Local::now().date_naive().to_string()
+}
+
 /// Show current departures at a stop.
 async fn departures(
     http: &Client,
@@ -172,11 +221,7 @@ async fn departures(
 }
 
 /// Search for stops by name.
-async fn search(
-    http: &Client,
-    base: &str,
-    query: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
+async fn search(http: &Client, base: &str, query: &str) -> Result<(), Box<dyn std::error::Error>> {
     let items = stop_search(http, base, query).await?;
     output::print_stop_search(query, &items);
     Ok(())
@@ -201,23 +246,29 @@ async fn find_route(
     from: &str,
     to: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // Search origin stop
-    let origin = stop_search(http, base, from).await?.into_iter().next();
-    if origin.is_none() {
-        println!("No stops found for '{from}'.");
-        return Ok(());
-    }
-    let origin = origin.unwrap();
+    // Resolve the origin to the first matching stop.
+    let origin = match stop_search(http, base, from).await?.into_iter().next() {
+        Some(stop) => stop,
+        None => {
+            println!("No stops found for '{from}'.");
+            return Ok(());
+        }
+    };
 
-    // Search destination stop to get the name for filtering
-    let dest_results = stop_search(http, base, to).await?;
-    if dest_results.is_empty() {
+    // Resolve the destination to a list of stop names for filtering.
+    let dest_names: Vec<String> = stop_search(http, base, to)
+        .await?
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    if dest_names.is_empty() {
         println!("No stops found for '{to}'.");
         return Ok(());
     }
-    let dest_names: Vec<String> = dest_results.iter().map(|s| s.name.clone()).collect();
 
-    // Get departures from origin and filter by destination
+    // The Trafiklab API has no journey planner, so `route` matches
+    // departures from the origin whose destination text points at the
+    // requested place.
     let departures = departures_data(http, base, &origin.id).await?;
     let matching: Vec<&rest::Departure> = departures
         .iter()
@@ -225,14 +276,17 @@ async fn find_route(
             let dest = d
                 .route
                 .as_ref()
-                .map(|r| r.destination_name.clone())
+                .map(|r| r.destination_name.as_str())
                 .unwrap_or_default();
-            dest_names.iter().any(|dn| dest.contains(dn))
+            direction_matches(dest, to, &dest_names)
         })
         .collect();
 
     if matching.is_empty() {
-        println!("No departures from '{from}' to '{to}'.");
+        println!(
+            "No departures from '{}' to '{to}' were found.\nRun `skt departures {}` to see what leaves from this stop.",
+            origin.name, origin.id
+        );
         return Ok(());
     }
 
@@ -240,11 +294,29 @@ async fn find_route(
     Ok(())
 }
 
+/// Heuristic destination match for `route`: the direction text must contain
+/// the query, one of the destination stop names, or any "significant" query
+/// word (three characters or more). Case-insensitive.
+fn direction_matches(direction: &str, query: &str, dest_names: &[String]) -> bool {
+    let dir = direction.to_lowercase();
+    let q = query.trim().to_lowercase();
+
+    if !q.is_empty() && dir.contains(&q) {
+        return true;
+    }
+    if dest_names.iter().any(|n| dir.contains(&n.to_lowercase())) {
+        return true;
+    }
+    q.split_whitespace()
+        .filter(|w| w.chars().count() >= 3)
+        .any(|w| dir.contains(w))
+}
+
 /// List the server's API keys with usage vs budget.
 async fn list_keys(http: &Client, base: &str) -> Result<(), Box<dyn std::error::Error>> {
     let url = format!("{base}/api/v1/keys");
-    let keys = fetch_json::<Vec<types::KeyInfo>>(send_with_hint(http.get(&url), base).await?)
-        .await?;
+    let keys =
+        fetch_json::<Vec<types::KeyInfo>>(send_with_hint(http.get(&url), base).await?).await?;
     output::print_keys(&keys);
     Ok(())
 }
@@ -314,7 +386,9 @@ async fn send_with_hint(
 ) -> Result<reqwest::Response, Box<dyn std::error::Error>> {
     match req.send().await {
         Ok(resp) => Ok(resp),
-        Err(err) => Err(format!("cannot reach skt-api at {base} (is the server running?)\n{err}").into()),
+        Err(err) => {
+            Err(format!("cannot reach skt-api at {base} (is the server running?)\n{err}").into())
+        }
     }
 }
 

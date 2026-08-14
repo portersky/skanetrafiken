@@ -25,10 +25,18 @@ pub fn print_stop_search(query: &str, stops: &[StopGroup]) {
             "{:<10} {:<40} {:>10} {:>10}",
             stop.id,
             stop.name,
-            stop.latitude.map_or("N/A".to_string(), |v| format!("{:.4}", v)),
-            stop.longitude.map_or("N/A".to_string(), |v| format!("{:.4}", v)),
+            stop.latitude
+                .map_or("N/A".to_string(), |v| format!("{:.4}", v)),
+            stop.longitude
+                .map_or("N/A".to_string(), |v| format!("{:.4}", v)),
         );
     }
+
+    println!(
+        "\nNext: {} or {}",
+        "skt departures <id>".cyan(),
+        "skt route -f \"<name>\" -t \"<destination>\"".cyan()
+    );
 }
 
 /// Current departures at a stop.
@@ -40,12 +48,29 @@ pub fn print_departures(stop_id: &str, items: &[Departure]) {
 
     println!("\nDepartures from stop {stop_id}:\n");
 
-    let rows = departure_rows(items.iter());
+    let mut rows = departure_rows(items.iter());
+    for (row, d) in rows.iter_mut().zip(items) {
+        row.push(d.trip.as_ref().map_or("N/A".to_string(), |t| t.id.clone()));
+    }
+
     print_left_table(
-        &["Line", "Destination", "Scheduled", "Real-time", "Delay"],
-        &[8, 20, 15, 12, 8],
-        70,
+        &[
+            "Line",
+            "Destination",
+            "Scheduled",
+            "Real-time",
+            "Delay",
+            "Trip ID",
+        ],
+        &[8, 20, 15, 12, 8, 18],
+        85,
         &rows,
+    );
+
+    println!(
+        "\nNext: {} or {}",
+        "skt watch <trip-id>".cyan(),
+        "skt trip <trip-id>".cyan()
     );
 }
 
@@ -75,24 +100,35 @@ pub fn print_trip(trip_id: &str, start_date: &str, calls: &[TripCall]) {
 
         println!("{:<10} {:<30} {:<20} {:<20}", stop_id, stop_name, sched, rt);
     }
+
+    println!("\nNext: {}", "skt watch {trip_id}".cyan());
 }
 
 /// Departures filtered by destination (route finder).
 pub fn print_route(origin_name: &str, dest_query: &str, items: &[&Departure]) {
     println!("\nBuses from {} → {dest_query}:\n", origin_name.cyan());
 
-    let items: Vec<&Departure> = items.iter().copied().collect();
+    let items: Vec<&Departure> = items.to_vec();
     let mut rows = departure_rows(items.iter().copied());
     for (row, d) in rows.iter_mut().zip(&items) {
         row.push(d.trip.as_ref().map_or("N/A".to_string(), |t| t.id.clone()));
     }
 
     print_left_table(
-        &["Line", "Destination", "Scheduled", "Real-time", "Delay", "Trip ID"],
+        &[
+            "Line",
+            "Destination",
+            "Scheduled",
+            "Real-time",
+            "Delay",
+            "Trip ID",
+        ],
         &[8, 15, 12, 12, 8, 20],
         85,
         &rows,
     );
+
+    println!("\nNext: {}", "skt watch <trip-id>".cyan());
 }
 
 /// The server's API key pool: masked values, rolling 30-day usage vs
@@ -143,7 +179,9 @@ fn departure_rows<'a>(items: impl Iterator<Item = &'a Departure>) -> Vec<Vec<Str
                 route.map_or("-".to_string(), |r| r.line_name.clone()),
                 route.map_or("-".to_string(), |r| r.destination_name.clone()),
                 d.departure_time.clone(),
-                d.real_time_departure.clone().unwrap_or_else(|| "N/A".to_string()),
+                d.real_time_departure
+                    .clone()
+                    .unwrap_or_else(|| "N/A".to_string()),
                 delay_str(d.delay),
             ]
         })
@@ -155,9 +193,13 @@ fn departure_rows<'a>(items: impl Iterator<Item = &'a Departure>) -> Vec<Vec<Str
 /// which case the whole column (and only that column) grows; the dash line
 /// follows suit. Colored cells are measured by their visible text only.
 fn print_left_table(headers: &[&str], min_widths: &[usize], sep_len: usize, rows: &[Vec<String>]) {
+    let header: Vec<String> = headers.iter().map(|h| h.bold().to_string()).collect();
+
+    // Column widths grow to fit the header and every cell, measured by
+    // visible text only (ANSI escape sequences are not counted).
     let mut widths = min_widths.to_vec();
-    for row in rows {
-        for (width, cell) in widths.iter_mut().zip(row) {
+    for cells in std::iter::once(&header).chain(rows.iter()) {
+        for (width, cell) in widths.iter_mut().zip(cells.iter()) {
             *width = (*width).max(display_width(cell));
         }
     }
@@ -166,12 +208,17 @@ fn print_left_table(headers: &[&str], min_widths: &[usize], sep_len: usize, rows
         cells
             .iter()
             .enumerate()
-            .map(|(i, c)| format!("{}{}", c, " ".repeat(widths[i] - display_width(c))))
+            .map(|(i, c)| {
+                format!(
+                    "{}{}",
+                    c,
+                    " ".repeat(widths[i].saturating_sub(display_width(c)))
+                )
+            })
             .collect::<Vec<_>>()
             .join(" ")
     };
 
-    let header: Vec<String> = headers.iter().map(|h| h.bold().to_string()).collect();
     println!("{}", render(&header));
 
     let total = widths.iter().sum::<usize>() + widths.len() - 1;
@@ -183,15 +230,18 @@ fn print_left_table(headers: &[&str], min_widths: &[usize], sep_len: usize, rows
 }
 
 /// Visible length of a string after removing ANSI escape sequences.
-fn display_width(s: &str) -> usize {
+pub(crate) fn display_width(s: &str) -> usize {
     let mut width = 0;
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
         if c == '\u{1b}' {
-            // Skip the whole escape sequence up to its final byte.
-            for c2 in chars.by_ref() {
-                if ('\u{40}'..='\u{7e}').contains(&c2) {
-                    break;
+            // Skip a full ANSI escape sequence (ESC [ ... final letter).
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for c2 in chars.by_ref() {
+                    if c2.is_ascii_alphabetic() {
+                        break;
+                    }
                 }
             }
         } else {
