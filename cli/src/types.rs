@@ -49,5 +49,10 @@ pub struct KeyInfo {
     pub limit_30d: Option<i64>,
     #[serde(default)]
     pub remaining_30d: Option<i64>,
+    /// Requests in the current minute (rate-limit window).
+    #[serde(default)]
+    pub usage_1min: i64,
+    #[serde(default)]
+    pub limit_per_min: Option<i64>,
     pub active: bool,
 }

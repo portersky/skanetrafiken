@@ -139,24 +139,27 @@ pub fn print_keys(keys: &[KeyInfo]) {
         return;
     }
 
-    println!("\nAPI keys (rolling 30-day usage):\n");
+    println!("\nAPI keys (30-day budget + per-minute rate limits):\n");
     println!(
-        "{:<4} {:<9} {:<12} {:<12} {:>8} {:>8} {:>9}  {}",
+        "{:<4} {:<9} {:<12} {:<12} {:>8} {:>8} {:>9} {:>5} {:>7}  {}",
         "ID".bold(),
         "Provider".bold(),
         "Label".bold(),
         "Key".bold(),
-        "Used".bold(),
-        "Limit".bold(),
-        "Left".bold(),
+        "Used30d".bold(),
+        "30d cap".bold(),
+        "Left30d".bold(),
+        "/min".bold(),
+        "min cap".bold(),
         "Active".bold()
     );
-    println!("{}", "─".repeat(76));
+    println!("{}", "─".repeat(96));
 
     for k in keys {
         let label = k.label.clone().unwrap_or_else(|| "-".into());
         let limit = k.limit_30d.map_or("-".to_string(), |v| v.to_string());
         let left = k.remaining_30d.map_or("-".to_string(), |v| v.to_string());
+        let min_limit = k.limit_per_min.map_or("-".to_string(), |v| v.to_string());
         let active = if k.active {
             "yes".green().bold()
         } else {
@@ -164,8 +167,17 @@ pub fn print_keys(keys: &[KeyInfo]) {
         };
 
         println!(
-            "{:<4} {:<9} {:<12} {:<12} {:>8} {:>8} {:>9}  {}",
-            k.id, k.provider, label, k.value, k.usage_30d, limit, left, active
+            "{:<4} {:<9} {:<12} {:<12} {:>8} {:>8} {:>9} {:>5} {:>7}  {}",
+            k.id,
+            k.provider,
+            label,
+            k.value,
+            k.usage_30d,
+            limit,
+            left,
+            k.usage_1min,
+            min_limit,
+            active
         );
     }
 }

@@ -88,8 +88,10 @@ is no direct Trafiklab communication left in the CLI. The server keeps:
   while trips are being watched, slow otherwise).
 - Position history, trip details, and every proxied Trafiklab response
   persisted in SQLite for later retrieval (`GET /api/v1/history/rest`).
-- A pool of API keys with rolling 30-day usage budgets and automatic
-  failover; manage it from the CLI or `POST /api/v1/keys`.
+- A pool of API keys with rolling 30-day usage budgets, per-minute rate
+  limits (usage kept as a per-minute series) and automatic failover;
+  manage it from the CLI (`skt add-key`, `skt set-key`) or the `/api/v1/keys`
+  control endpoints.
 
 Point at a non-default server with `-u/--url` or `SKT_API_URL`. Endpoints
 (v1):
@@ -105,7 +107,7 @@ Point at a non-default server with `-u/--url` or `SKT_API_URL`. Endpoints
 | `GET /api/v1/trips/{trip_id}?date=YYYY-MM-DD` | Trip details (proxied, stored for watching) |
 | `GET /api/v1/history?start=&end=`      | Stored position history    |
 | `GET /api/v1/history/rest?path=&start=&end=` | Stored Trafiklab responses for a path prefix, newest first |
-| `GET/POST /api/v1/keys`, `DELETE /api/v1/keys/{id}` | API key pool management |
+| `GET/POST /api/v1/keys` (`?provider=`), `PATCH/DELETE /api/v1/keys/{id}`, `GET /api/v1/keys/{id}/usage?minutes=` | API key pool: list with usage vs budgets, add/update/remove keys, per-minute usage series |
 
 ## How It Works
 

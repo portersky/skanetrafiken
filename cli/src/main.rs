@@ -103,7 +103,8 @@ enum Commands {
     /// Add an API key to the server's pool
     #[command(after_help = "EXAMPLE:\n  \
                            skt add-key rest abc123 --label home\n  \
-                           skt add-key gtfs abc123 --budget 100000")]
+                           skt add-key gtfs abc123 --budget 100000\n  \
+                           skt add-key rest abc123 -m 60")]
     AddKey {
         /// Which product this key covers
         provider: Provider,
@@ -118,6 +119,33 @@ enum Commands {
         /// Rolling 30-day request budget for this key
         #[arg(short = 'b', long)]
         budget: Option<u64>,
+
+        /// Max requests per minute (upstream rate limit guard)
+        #[arg(short = 'm', long)]
+        per_minute: Option<u64>,
+    },
+
+    /// Update label or budgets of an existing key (see `skt keys` for ids).
+    /// Pass 0 to a budget flag to remove that limit.
+    #[command(after_help = "EXAMPLE:\n  \
+                           skt set-key 2 --per-minute 60\n  \
+                           skt set-key 1 -b 500000 --label home\n  \
+                           skt set-key 3 -m 0")]
+    SetKey {
+        /// Key ID as listed by `skt keys`
+        id: i64,
+
+        /// New label (omit to keep the current one)
+        #[arg(long)]
+        label: Option<String>,
+
+        /// Rolling 30-day request budget; 0 removes the limit
+        #[arg(short = 'b', long)]
+        budget: Option<u64>,
+
+        /// Max requests per minute; 0 removes the limit
+        #[arg(short = 'm', long)]
+        per_minute: Option<u64>,
     },
 
     /// Remove an API key from the server's pool by id (see `skt keys`)
@@ -184,6 +212,7 @@ async fn main() {
             key_value,
             label,
             budget,
+            per_minute,
         } => {
             add_key(
                 &http,
@@ -191,10 +220,17 @@ async fn main() {
                 *provider,
                 key_value.clone(),
                 label.as_deref(),
-                *budget,
+                budget.clone().filter(|v| *v > 0),
+                per_minute.clone().filter(|v| *v > 0),
             )
             .await
         }
+        Commands::SetKey {
+            id,
+            label,
+            budget,
+            per_minute,
+        } => set_key(&http, &base, *id, label.as_deref(), *budget, *per_minute).await,
         Commands::RmKey { id } => rm_key(&http, &base, *id).await,
     };
 
@@ -329,6 +365,7 @@ async fn add_key(
     key_value: String,
     label: Option<&str>,
     budget: Option<u64>,
+    per_minute: Option<u64>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut body = serde_json::json!({ "provider": provider.as_str(), "key": key_value });
     if let Some(label) = label.filter(|s| !s.trim().is_empty()) {
@@ -336,6 +373,9 @@ async fn add_key(
     }
     if let Some(budget) = budget {
         body["limit_30d"] = serde_json::json!(i64::try_from(budget)?);
+    }
+    if let Some(per_minute) = per_minute {
+        body["limit_per_min"] = serde_json::json!(i64::try_from(per_minute)?);
     }
 
     let url = format!("{base}/api/v1/keys");
@@ -357,6 +397,63 @@ async fn add_key(
         label_part
     );
     Ok(())
+}
+
+/// Update label and/or budgets of an existing key. Budget flags take 0 to
+/// remove that limit (the server stores JSON null).
+async fn set_key(
+    http: &Client,
+    base: &str,
+    id: i64,
+    label: Option<&str>,
+    budget: Option<u64>,
+    per_minute: Option<u64>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut body = serde_json::json!({});
+    let mut changed = false;
+    if let Some(label) = label.filter(|s| !s.trim().is_empty()) {
+        body["label"] = serde_json::json!(label);
+        changed = true;
+    }
+    match budget {
+        None => {}
+        _ => {
+            let limit_30d = if budget == Some(0) {
+                serde_json::Value::Null
+            } else {
+                serde_json::json!(i64::try_from(budget.expect("checked"))?)
+            };
+            body["limit_30d"] = limit_30d;
+            changed = true;
+        }
+    }
+    match per_minute {
+        None => {}
+        _ => {
+            let limit_per_min = if per_minute == Some(0) {
+                serde_json::Value::Null
+            } else {
+                serde_json::json!(i64::try_from(per_minute.expect("checked"))?)
+            };
+            body["limit_per_min"] = limit_per_min;
+            changed = true;
+        }
+    }
+
+    if !changed {
+        return Err(
+            "nothing to update: pass --label, -b/--budget or -m/--per-minute (0 removes)"
+                .into(),
+        );
+    }
+
+    let url = format!("{base}/api/v1/keys/{id}");
+    let resp = send_with_hint(http.patch(&url).json(&body), base).await?;
+    if resp.status() == reqwest::StatusCode::NO_CONTENT {
+        println!("Updated key #{id}.");
+        return Ok(());
+    }
+    server_error(resp).await
 }
 
 /// Remove a key from the server pool.

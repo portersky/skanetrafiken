@@ -24,11 +24,12 @@ impl AppError {
         )
     }
 
-    /// All keys of a provider are inside their rolling 30-day budget.
+    /// All keys of a provider are over their per-minute rate limit and/or
+    /// inside their rolling 30-day budget.
     pub fn exhausted(provider: &str) -> Self {
         Self::new(
             StatusCode::SERVICE_UNAVAILABLE,
-            format!("all {provider} api keys at 30-day budget, suspended until requests age out or a new key is added"),
+            format!("all {provider} api keys over usage limits (per minute or 30 days); retry shortly, raise a limit, or add a key"),
         )
     }
 

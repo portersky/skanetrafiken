@@ -29,7 +29,8 @@ fn v1() -> Router<AppState> {
         .route("/stops/search", get(stops::search))
         .route("/stops/{stop_id}/departures", get(stops::departures))
         .route("/keys", get(keys::list).post(keys::add))
-        .route("/keys/{id}", delete(keys::remove))
+        .route("/keys/{id}/usage", get(keys::usage))
+        .route("/keys/{id}", delete(keys::remove).patch(keys::update))
 }
 
 /// Fetch a Trafiklab REST path through the shared client with TTL caching.
